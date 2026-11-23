@@ -1,0 +1,19 @@
+package com.hellochat.app;
+
+import org.mybatis.spring.annotation.MapperScan;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication(scanBasePackages = "com.hellochat")
+@MapperScan({
+        "com.hellochat.user.infrastructure.mapper",
+        "com.hellochat.auth.infrastructure.mapper",
+        "com.hellochat.contact.infrastructure.mapper",
+        "com.hellochat.message.infrastructure.mapper"
+})
+public class HelloChatApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(HelloChatApplication.class, args);
+    }
+}

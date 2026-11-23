@@ -1,0 +1,226 @@
+package com.hellochat.contact.application;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.exception.BizException;
+import com.hellochat.contact.api.dto.BlacklistResponse;
+import com.hellochat.contact.api.dto.FriendRequestResponse;
+import com.hellochat.contact.api.dto.FriendResponse;
+import com.hellochat.contact.api.dto.UserSummary;
+import com.hellochat.contact.domain.BlacklistEntry;
+import com.hellochat.contact.domain.Friend;
+import com.hellochat.contact.domain.FriendRequest;
+import com.hellochat.contact.infrastructure.mapper.BlacklistMapper;
+import com.hellochat.contact.infrastructure.mapper.FriendMapper;
+import com.hellochat.contact.infrastructure.mapper.FriendRequestMapper;
+import com.hellochat.user.application.UserService;
+import com.hellochat.user.domain.User;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+@Service
+public class ContactService {
+
+    private final FriendRequestMapper friendRequestMapper;
+    private final FriendMapper friendMapper;
+    private final BlacklistMapper blacklistMapper;
+    private final UserService userService;
+
+    public ContactService(FriendRequestMapper friendRequestMapper,
+                          FriendMapper friendMapper,
+                          BlacklistMapper blacklistMapper,
+                          UserService userService) {
+        this.friendRequestMapper = friendRequestMapper;
+        this.friendMapper = friendMapper;
+        this.blacklistMapper = blacklistMapper;
+        this.userService = userService;
+    }
+
+    @Transactional
+    public void sendRequest(Long fromUserId, Long toUserId, String message) {
+        if (fromUserId.equals(toUserId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不能添加自己为好友");
+        }
+        userService.findById(toUserId);
+        if (isFriend(fromUserId, toUserId)) {
+            throw new BizException(ErrorCode.CONFLICT, "你们已经是好友了");
+        }
+        Long pending = friendRequestMapper.selectCount(
+                new LambdaQueryWrapper<FriendRequest>()
+                        .eq(FriendRequest::getStatus, FriendRequest.STATUS_PENDING)
+                        .and(wrapper -> wrapper
+                                .eq(FriendRequest::getFromUserId, fromUserId)
+                                .eq(FriendRequest::getToUserId, toUserId)
+                                .or()
+                                .eq(FriendRequest::getFromUserId, toUserId)
+                                .eq(FriendRequest::getToUserId, fromUserId)));
+        if (pending > 0) {
+            throw new BizException(ErrorCode.CONFLICT, "已有待处理的好友申请");
+        }
+
+        FriendRequest request = new FriendRequest();
+        request.setFromUserId(fromUserId);
+        request.setToUserId(toUserId);
+        request.setMessage(message);
+        request.setStatus(FriendRequest.STATUS_PENDING);
+        request.setCreatedAt(LocalDateTime.now());
+        friendRequestMapper.insert(request);
+    }
+
+    public List<FriendRequestResponse> listIncomingRequests(Long userId) {
+        return friendRequestMapper.selectList(
+                        new LambdaQueryWrapper<FriendRequest>()
+                                .eq(FriendRequest::getToUserId, userId)
+                                .eq(FriendRequest::getStatus, FriendRequest.STATUS_PENDING)
+                                .orderByDesc(FriendRequest::getCreatedAt))
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional
+    public void acceptRequest(Long userId, Long requestId) {
+        FriendRequest request = requirePendingRequest(userId, requestId);
+        request.setStatus(FriendRequest.STATUS_ACCEPTED);
+        friendRequestMapper.updateById(request);
+        addFriend(userId, request.getFromUserId());
+        addFriend(request.getFromUserId(), userId);
+    }
+
+    @Transactional
+    public void rejectRequest(Long userId, Long requestId) {
+        FriendRequest request = requirePendingRequest(userId, requestId);
+        request.setStatus(FriendRequest.STATUS_REJECTED);
+        friendRequestMapper.updateById(request);
+    }
+
+    public List<FriendResponse> listFriends(Long userId) {
+        return friendMapper.selectList(
+                        new LambdaQueryWrapper<Friend>()
+                                .eq(Friend::getUserId, userId)
+                                .orderByAsc(Friend::getCreatedAt))
+                .stream()
+                .map(friend -> {
+                    User user = userService.findById(friend.getFriendId());
+                    return new FriendResponse(
+                            user.getId(),
+                            user.getUsername(),
+                            user.getNickname(),
+                            user.getAvatarUrl(),
+                            user.getSignature(),
+                            friend.getRemark()
+                    );
+                })
+                .toList();
+    }
+
+    @Transactional
+    public void deleteFriend(Long userId, Long friendUserId) {
+        friendMapper.delete(new LambdaQueryWrapper<Friend>()
+                .eq(Friend::getUserId, userId)
+                .eq(Friend::getFriendId, friendUserId));
+        friendMapper.delete(new LambdaQueryWrapper<Friend>()
+                .eq(Friend::getUserId, friendUserId)
+                .eq(Friend::getFriendId, userId));
+    }
+
+    public List<BlacklistResponse> listBlacklist(Long userId) {
+        return blacklistMapper.selectList(
+                        new LambdaQueryWrapper<BlacklistEntry>()
+                                .eq(BlacklistEntry::getUserId, userId)
+                                .orderByDesc(BlacklistEntry::getCreatedAt))
+                .stream()
+                .map(entry -> {
+                    User user = userService.findById(entry.getBlockedUserId());
+                    return new BlacklistResponse(
+                            user.getId(),
+                            user.getUsername(),
+                            user.getNickname(),
+                            user.getAvatarUrl(),
+                            entry.getCreatedAt() == null ? null : entry.getCreatedAt().toString()
+                    );
+                })
+                .toList();
+    }
+
+    @Transactional
+    public void block(Long userId, Long targetUserId) {
+        if (userId.equals(targetUserId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不能拉黑自己");
+        }
+        userService.findById(targetUserId);
+        if (hasBlocked(userId, targetUserId)) {
+            return;
+        }
+        BlacklistEntry entry = new BlacklistEntry();
+        entry.setUserId(userId);
+        entry.setBlockedUserId(targetUserId);
+        entry.setCreatedAt(LocalDateTime.now());
+        blacklistMapper.insert(entry);
+    }
+
+    @Transactional
+    public void unblock(Long userId, Long targetUserId) {
+        blacklistMapper.delete(new LambdaQueryWrapper<BlacklistEntry>()
+                .eq(BlacklistEntry::getUserId, userId)
+                .eq(BlacklistEntry::getBlockedUserId, targetUserId));
+    }
+
+    public boolean isFriend(Long userId, Long otherUserId) {
+        return friendMapper.selectCount(new LambdaQueryWrapper<Friend>()
+                .eq(Friend::getUserId, userId)
+                .eq(Friend::getFriendId, otherUserId)) > 0;
+    }
+
+    public boolean hasBlocked(Long userId, Long otherUserId) {
+        return blacklistMapper.selectCount(new LambdaQueryWrapper<BlacklistEntry>()
+                .eq(BlacklistEntry::getUserId, userId)
+                .eq(BlacklistEntry::getBlockedUserId, otherUserId)) > 0;
+    }
+
+    public boolean hasAnyBlock(Long userA, Long userB) {
+        return hasBlocked(userA, userB) || hasBlocked(userB, userA);
+    }
+
+    private FriendRequest requirePendingRequest(Long userId, Long requestId) {
+        FriendRequest request = friendRequestMapper.selectById(requestId);
+        if (request == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "好友申请不存在");
+        }
+        if (!request.getToUserId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权处理该申请");
+        }
+        if (request.getStatus() == null || request.getStatus() != FriendRequest.STATUS_PENDING) {
+            throw new BizException(ErrorCode.CONFLICT, "该申请已处理");
+        }
+        return request;
+    }
+
+    private void addFriend(Long userId, Long friendId) {
+        Long count = friendMapper.selectCount(new LambdaQueryWrapper<Friend>()
+                .eq(Friend::getUserId, userId)
+                .eq(Friend::getFriendId, friendId));
+        if (count > 0) {
+            return;
+        }
+        Friend friend = new Friend();
+        friend.setUserId(userId);
+        friend.setFriendId(friendId);
+        friend.setCreatedAt(LocalDateTime.now());
+        friendMapper.insert(friend);
+    }
+
+    private FriendRequestResponse toResponse(FriendRequest request) {
+        User fromUser = userService.findById(request.getFromUserId());
+        return new FriendRequestResponse(
+                request.getId(),
+                UserSummary.from(fromUser),
+                request.getMessage(),
+                request.getStatus(),
+                request.getCreatedAt() == null ? null : request.getCreatedAt().toString()
+        );
+    }
+}

@@ -1,0 +1,82 @@
+package com.hellochat.user.application;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.exception.BizException;
+import com.hellochat.user.api.dto.UpdateProfileRequest;
+import com.hellochat.user.domain.User;
+import com.hellochat.user.infrastructure.mapper.UserMapper;
+import org.springframework.stereotype.Service;
+
+import java.util.List;
+
+/**
+ * 用户领域服务，供本模块与 auth 模块调用。
+ */
+@Service
+public class UserService {
+
+    private final UserMapper userMapper;
+
+    public UserService(UserMapper userMapper) {
+        this.userMapper = userMapper;
+    }
+
+    public boolean existsByUsername(String username) {
+        return userMapper.selectCount(
+                new LambdaQueryWrapper<User>().eq(User::getUsername, username)) > 0;
+    }
+
+    public User createUser(String username, String nickname) {
+        User user = new User();
+        user.setUsername(username);
+        user.setNickname(nickname);
+        user.setStatus(0);
+        userMapper.insert(user);
+        return user;
+    }
+
+    public User findById(Long id) {
+        User user = userMapper.selectById(id);
+        if (user == null) {
+            throw new BizException(ErrorCode.USER_NOT_FOUND);
+        }
+        return user;
+    }
+
+    public User findByUsername(String username) {
+        return userMapper.selectOne(
+                new LambdaQueryWrapper<User>().eq(User::getUsername, username));
+    }
+
+    /**
+     * 按用户名 / 昵称模糊搜索，最多返回 20 个。
+     */
+    public List<User> search(String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return List.of();
+        }
+        String kw = keyword.trim();
+        return userMapper.selectList(new LambdaQueryWrapper<User>()
+                .and(wrapper -> wrapper
+                        .like(User::getUsername, kw)
+                        .or()
+                        .like(User::getNickname, kw))
+                .last("LIMIT 20"));
+    }
+
+    public User updateProfile(Long id, UpdateProfileRequest request) {
+        User user = findById(id);
+        if (request.nickname() != null) {
+            user.setNickname(request.nickname());
+        }
+        if (request.signature() != null) {
+            user.setSignature(request.signature());
+        }
+        if (request.avatarUrl() != null) {
+            user.setAvatarUrl(request.avatarUrl());
+        }
+        userMapper.updateById(user);
+        return user;
+    }
+}

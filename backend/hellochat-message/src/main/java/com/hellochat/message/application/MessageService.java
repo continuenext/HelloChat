@@ -1,0 +1,164 @@
+package com.hellochat.message.application;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.exception.BizException;
+import com.hellochat.contact.application.ContactService;
+import com.hellochat.message.api.dto.HistoryResponse;
+import com.hellochat.message.api.dto.MessageResponse;
+import com.hellochat.message.api.dto.SendMessageRequest;
+import com.hellochat.message.domain.Conversation;
+import com.hellochat.message.domain.ConversationMember;
+import com.hellochat.message.domain.Message;
+import com.hellochat.message.infrastructure.mapper.ConversationMapper;
+import com.hellochat.message.infrastructure.mapper.ConversationMemberMapper;
+import com.hellochat.message.infrastructure.mapper.MessageMapper;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+@Service
+public class MessageService {
+
+    private final MessageMapper messageMapper;
+    private final ConversationMapper conversationMapper;
+    private final ConversationMemberMapper memberMapper;
+    private final ContactService contactService;
+
+    public MessageService(MessageMapper messageMapper,
+                          ConversationMapper conversationMapper,
+                          ConversationMemberMapper memberMapper,
+                          ContactService contactService) {
+        this.messageMapper = messageMapper;
+        this.conversationMapper = conversationMapper;
+        this.memberMapper = memberMapper;
+        this.contactService = contactService;
+    }
+
+    @Transactional
+    public MessageResponse send(Long userId, Long conversationId, SendMessageRequest request) {
+        String type = request.contentType().trim().toUpperCase();
+        if (!Message.TYPE_TEXT.equals(type)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "当前仅支持 TEXT 类型消息");
+        }
+
+        Conversation conversation = requireConversation(conversationId);
+        requireMember(conversationId, userId);
+        checkSingleConversationPermission(conversation, userId);
+
+        Message existing = messageMapper.selectOne(
+                new LambdaQueryWrapper<Message>()
+                        .eq(Message::getSenderId, userId)
+                        .eq(Message::getClientMsgId, request.clientMsgId()));
+        if (existing != null) {
+            return MessageResponse.from(existing);
+        }
+
+        conversationMapper.incrementLastSeq(conversationId);
+        Conversation updated = conversationMapper.selectById(conversationId);
+
+        Message message = new Message();
+        message.setConversationId(conversationId);
+        message.setSeq(updated.getLastSeq());
+        message.setSenderId(userId);
+        message.setClientMsgId(request.clientMsgId());
+        message.setType(type);
+        message.setContent(request.content());
+        message.setStatus(0);
+        message.setCreatedAt(LocalDateTime.now());
+        try {
+            messageMapper.insert(message);
+        } catch (DuplicateKeyException ex) {
+            Message duplicate = messageMapper.selectOne(
+                    new LambdaQueryWrapper<Message>()
+                            .eq(Message::getSenderId, userId)
+                            .eq(Message::getClientMsgId, request.clientMsgId()));
+            if (duplicate != null) {
+                return MessageResponse.from(duplicate);
+            }
+            throw new BizException(ErrorCode.CONFLICT, "消息重复发送");
+        }
+        return MessageResponse.from(message);
+    }
+
+    public HistoryResponse history(Long userId, Long conversationId, Long beforeSeq, int limit) {
+        requireConversation(conversationId);
+        requireMember(conversationId, userId);
+
+        int size = Math.max(1, Math.min(limit, 50));
+        LambdaQueryWrapper<Message> wrapper = new LambdaQueryWrapper<Message>()
+                .eq(Message::getConversationId, conversationId);
+        if (beforeSeq != null && beforeSeq > 0) {
+            wrapper.lt(Message::getSeq, beforeSeq);
+        }
+        wrapper.orderByDesc(Message::getSeq).last("LIMIT " + size);
+
+        List<Message> descending = messageMapper.selectList(wrapper);
+        List<Message> ascending = new ArrayList<>(descending);
+        Collections.reverse(ascending);
+        Long nextBeforeSeq = ascending.size() == size ? ascending.get(0).getSeq() : null;
+        return new HistoryResponse(
+                ascending.stream().map(MessageResponse::from).toList(),
+                nextBeforeSeq
+        );
+    }
+
+    @Transactional
+    public void markRead(Long userId, Long conversationId, long seq) {
+        Conversation conversation = requireConversation(conversationId);
+        ConversationMember member = requireMember(conversationId, userId);
+        long lastSeq = conversation.getLastSeq() == null ? 0L : conversation.getLastSeq();
+        long target = Math.min(seq, lastSeq);
+        long current = member.getLastReadSeq() == null ? 0L : member.getLastReadSeq();
+        if (target > current) {
+            member.setLastReadSeq(target);
+            member.setUpdatedAt(LocalDateTime.now());
+            memberMapper.updateById(member);
+        }
+    }
+
+    private void checkSingleConversationPermission(Conversation conversation, Long userId) {
+        if (!Conversation.TYPE_SINGLE.equals(conversation.getType())) {
+            return;
+        }
+        ConversationMember other = memberMapper.selectOne(
+                new LambdaQueryWrapper<ConversationMember>()
+                        .eq(ConversationMember::getConversationId, conversation.getId())
+                        .ne(ConversationMember::getUserId, userId)
+                        .last("LIMIT 1"));
+        if (other == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "会话成员不存在");
+        }
+        Long peerId = other.getUserId();
+        if (!contactService.isFriend(userId, peerId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "对方已不是你的好友");
+        }
+        if (contactService.hasAnyBlock(userId, peerId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "存在拉黑关系，无法发送消息");
+        }
+    }
+
+    private Conversation requireConversation(Long conversationId) {
+        Conversation conversation = conversationMapper.selectById(conversationId);
+        if (conversation == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "会话不存在");
+        }
+        return conversation;
+    }
+
+    private ConversationMember requireMember(Long conversationId, Long userId) {
+        ConversationMember member = memberMapper.selectOne(
+                new LambdaQueryWrapper<ConversationMember>()
+                        .eq(ConversationMember::getConversationId, conversationId)
+                        .eq(ConversationMember::getUserId, userId));
+        if (member == null) {
+            throw new BizException(ErrorCode.FORBIDDEN, "你不在该会话中");
+        }
+        return member;
+    }
+}

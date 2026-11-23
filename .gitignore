@@ -1,0 +1,21 @@
+# Java / Maven
+backend/**/target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Runtime
+logs/
+*.log
+.env
+backend/data/
+
+# Frontend build output (future)
+frontend/dist/
+node_modules/

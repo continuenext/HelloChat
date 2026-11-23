@@ -1,0 +1,184 @@
+# HelloChat
+
+> 企业级即时通讯系统实战项目 · 高并发 / 分布式 / AI Agent
+> 渐进式开发：每个里程碑都产出可运行、可演示的版本。
+
+---
+
+## 当前状态
+
+| 项目 | 状态 |
+|------|------|
+| 需求文档 | ✅ v0.1（`docs/requirements.md`） |
+| 架构设计 | ✅ v0.1（`docs/architecture.md`） |
+| 模块划分 | ✅ v0.1（`docs/modules.md`） |
+| Web 前端原型 | ✅ 已完成并部署 |
+| 后端骨架 | ✅ M0：Maven 多模块 + Docker Compose + 认证/用户接口 |
+| M1 核心接口 | ✅ 好友 / 拉黑 / 单聊 REST（WebSocket 与前端对接待做） |
+| 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
+
+### 前端原型
+
+访问地址：
+
+```
+http://<服务器公网IP>/hellochat/
+```
+
+> 由现有 Nginx（80 端口）以子路径方式托管；任意账号密码即可登录（演示环境，数据保存在浏览器 localStorage）。
+
+原型包含：
+
+- 登录 / 注册界面
+- 会话列表、单聊、群聊
+- 好友通讯录、好友申请、拉黑、删除
+- 朋友圈发布、点赞、评论
+- 红包发送与领取（演示逻辑）
+- 语音 / 视频呼叫界面（原型演示）
+- AI 助手对话（模拟 MCP / 知识库 / Skills 能力）
+- 深色模式、个人设置
+
+---
+
+## 目录结构
+
+```
+HelloChat/
+├── README.md
+├── docs/
+│   ├── requirements.md    # 需求文档
+│   ├── architecture.md    # 架构设计
+│   ├── modules.md         # 模块划分与开发指南
+│   └── security.md        # 安全基线与上线检查清单
+├── frontend/              # 前端原型（原生 HTML/CSS/JS，无构建依赖）
+│   ├── index.html
+│   ├── css/style.css
+│   └── js/app.js
+├── scripts/
+│   └── deploy-demo.sh     # 部署原型到 Nginx
+└── backend/               # M0 骨架（JDK 17 + Spring Boot 3.3）
+    ├── pom.xml            # 父 POM
+    ├── docker-compose.yml # MySQL / Redis / MinIO
+    ├── scripts/           # dev-up / dev-down / start-app / stop-app
+    ├── hellochat-common/  # 统一响应、错误码、异常、traceId、用户上下文
+    ├── hellochat-user/    # 用户资料、用户搜索
+    ├── hellochat-auth/    # 注册登录、JWT、Spring Security
+    ├── hellochat-contact/ # 好友申请、好友关系、黑名单
+    ├── hellochat-message/ # 会话、消息、会话级 seq、幂等、未读
+    └── hellochat-app/     # 启动模块、配置、Flyway 迁移
+```
+
+---
+
+## 前端部署
+
+```bash
+# 以 root 执行，自动复制到 Nginx 目录并 reload
+bash scripts/deploy-demo.sh
+```
+
+Nginx 配置位于 `/etc/nginx/conf.d/default.conf` 的 `/hellochat/` location。
+
+---
+
+## 后端快速开始（开发环境）
+
+环境要求：JDK 17、Maven 3.9+、Docker Compose v2（本机已安装于 `/opt/jdk17`、`/opt/maven`）。
+
+```bash
+cd backend
+
+# 1. 启动 MySQL / Redis / MinIO
+bash scripts/dev-up.sh
+
+# 2. 构建并后台启动应用（首次会自动 mvn package）
+bash scripts/start-app.sh
+
+# 3. 健康检查
+curl http://127.0.0.1:8080/actuator/health
+
+# 4. M1 端到端测试（好友申请 -> 单聊 -> 幂等 -> 未读/已读 -> 拉黑 -> 删好友）
+bash scripts/e2e-m1.sh
+```
+
+> 后端只监听 `127.0.0.1:8080`，不对公网暴露；由 Nginx 反向代理对外提供服务。
+
+| 组件 | 地址 | 账号 |
+|------|------|------|
+| MySQL | 127.0.0.1:3307 | hellochat / hellochat123（库 hellochat） |
+| Redis | 127.0.0.1:6379 | 无密码 |
+| MinIO | http://127.0.0.1:9005（console 9006） | hellochat / hellochat123 |
+| 后端 API | http://127.0.0.1:8080 | — |
+
+停止：`bash scripts/stop-app.sh`、`bash scripts/dev-down.sh`（保留数据卷）。
+
+### 已实现接口（M0）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/v1/auth/register` | 注册，返回双令牌 |
+| POST | `/api/v1/auth/login` | 登录，返回双令牌 |
+| POST | `/api/v1/auth/refresh` | 刷新令牌（旧 refresh token 立即失效） |
+| POST | `/api/v1/auth/logout` | 登出（access token 加入 Redis 黑名单） |
+| GET | `/api/v1/users/me` | 当前用户资料 |
+| PATCH | `/api/v1/users/me` | 修改昵称 / 签名 / 头像 |
+| GET | `/api/v1/users/search?keyword=` | 按用户名 / 昵称搜索 |
+| POST | `/api/v1/friends/requests` | 发送好友申请 |
+| GET | `/api/v1/friends/requests` | 待处理的好友申请 |
+| POST | `/api/v1/friends/requests/{id}/accept` | 接受申请 |
+| POST | `/api/v1/friends/requests/{id}/reject` | 拒绝申请 |
+| GET | `/api/v1/friends` | 好友列表 |
+| DELETE | `/api/v1/friends/{userId}` | 删除好友 |
+| GET | `/api/v1/blacklist` | 黑名单 |
+| POST/DELETE | `/api/v1/blacklist/{userId}` | 拉黑 / 解除 |
+| POST | `/api/v1/conversations/single` | 创建（或获取）单聊会话 |
+| GET | `/api/v1/conversations` | 会话列表（含未读数、最后一条消息） |
+| GET | `/api/v1/conversations/{id}/messages` | 历史消息（`beforeSeq` 游标分页） |
+| POST | `/api/v1/conversations/{id}/messages` | 发送消息（`clientMsgId` 幂等） |
+| POST | `/api/v1/conversations/{id}/read` | 上报已读 seq |
+| GET | `/actuator/health` | 健康检查 |
+
+快速验证：
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"demo001","password":"demo123456","nickname":"演示用户"}'
+```
+
+> 数据库迁移由 Flyway 管理（`hellochat-app/src/main/resources/db/migration`），当前表：`hc_user`、`hc_user_auth`、`hc_user_device`。
+> 默认 JWT 密钥和数据库密码仅用于开发环境，生产部署必须通过环境变量覆盖（`JWT_SECRET`、`DB_USERNAME`、`DB_PASSWORD`）。
+
+---
+
+## 技术规划（摘要）
+
+| 领域 | 选型 |
+|------|------|
+| 后端 | Java 17+ · Spring Boot 3.x · Maven 多模块（模块化单体） |
+| 实时通信 | Netty · WebSocket · 多级 ACK |
+| 存储 | MySQL 8 · Redis 7 · MinIO |
+| 异步与搜索（阶段 2） | Kafka · Elasticsearch |
+| 服务治理（拆分后） | Nacos · Spring Cloud Gateway |
+| AI | AgentScope Java 2.0.x · MCP · RAG 知识库 · Skills |
+| 音视频 | WebRTC（1v1 P2P）→ SFU（群通话） |
+| 部署 | Docker Compose · GitHub Actions CI/CD |
+
+---
+
+## 开发路线
+
+| 里程碑 | 内容 |
+|--------|------|
+| M0 | 需求 / 架构 / 前端原型 / 后端骨架 |
+| M1 | 认证、好友、单聊、WebSocket、ACK、离线消息 |
+| M2 | 群聊、通知、未读数、搜索 |
+| M3 | 朋友圈、红包（Lua + Kafka + 对账） |
+| M4 | 1v1 语音 / 视频（WebRTC + TURN） |
+| M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |
+| M6 | 高可用、压测、监控、CI/CD、上线演练 |
+
+详细说明见 `docs/requirements.md` 第 6 节。
+
+---
+
