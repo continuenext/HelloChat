@@ -15,6 +15,7 @@
 | Web 前端原型 | ✅ 已完成并部署 |
 | 后端骨架 | ✅ M0：Maven 多模块 + Docker Compose + 认证/用户接口 |
 | M1 单聊闭环 | ✅ 好友 / 拉黑 / 单聊 / WebSocket 实时消息 / ACK / 离线同步 / 前端接入 |
+| M2 群聊与通知 | ✅ 建群 / 成员管理 / 群角色 / 群消息 / 通知中心（ES 搜索待后续） |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -34,13 +35,15 @@ http://<服务器公网IP>/hellochat/
 - 好友搜索、好友申请、接受/拒绝、删除好友、拉黑
 - WebSocket 实时收发、ACK / 送达 / 已读回执、断线重连
 - 离线消息增量同步
+- 群聊：创建群、邀请成员、群公告、群主/管理员角色、移除成员、退群
+- 通知中心：好友申请/通过、群邀请/移出通知，WebSocket 实时提醒
 
 仍为本地演示（后续里程碑接入）：
 
 - AI 助手（M5：AgentScope Java + MCP + 知识库 + Skills）
 - 朋友圈（M3）
 - 红包（M3）、语音/视频呼叫界面（M4）
-- 群聊（M2）
+- 消息全文搜索（Elasticsearch，后续）
 
 ---
 
@@ -71,7 +74,10 @@ HelloChat/
     ├── hellochat-user/    # 用户资料、用户搜索
     ├── hellochat-auth/    # 注册登录、JWT、Spring Security
     ├── hellochat-contact/ # 好友申请、好友关系、黑名单
-    ├── hellochat-message/ # 会话、消息、会话级 seq、幂等、未读
+    ├── hellochat-message/ # 会话、消息、会话级 seq、幂等、未读、离线同步
+    ├── hellochat-group/   # 群组、群成员、角色、群公告
+    ├── hellochat-notify/  # 站内通知持久化与通知中心
+    ├── hellochat-realtime/ # Netty WebSocket、ACK、推送、通知推送
     └── hellochat-app/     # 启动模块、配置、Flyway 迁移
 ```
 
@@ -104,9 +110,10 @@ bash scripts/start-app.sh
 # 3. 健康检查
 curl http://127.0.0.1:8080/actuator/health
 
-# 4. M1 端到端测试
-bash scripts/e2e-m1.sh      # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
-node scripts/ws-e2e.mjs     # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
+# 4. 端到端测试
+bash scripts/e2e-m1.sh       # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
+node scripts/ws-e2e.mjs      # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
+node scripts/group-e2e.mjs   # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
 ```
 
 > 后端只监听 `127.0.0.1:8080`（REST）与 `127.0.0.1:8081`（WebSocket），不对公网直接暴露；由 Nginx 通过 `/api` 与 `/ws` 反向代理对外服务。
@@ -145,7 +152,18 @@ node scripts/ws-e2e.mjs     # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 
 | GET | `/api/v1/conversations/{id}/sync` | 离线增量同步（`afterSeq`） |
 | POST | `/api/v1/conversations/{id}/messages` | 发送消息（`clientMsgId` 幂等） |
 | POST | `/api/v1/conversations/{id}/read` | 上报已读 seq |
-| WS | `/ws?token=<accessToken>` | 实时消息：SEND / ACK / PUSH / DELIVERED / READ / PING |
+| POST | `/api/v1/groups` | 创建群聊 |
+| GET | `/api/v1/groups` | 我的群列表 |
+| GET | `/api/v1/groups/{id}` | 群详情 + 成员 |
+| GET | `/api/v1/groups/conversation/{conversationId}` | 按会话查群详情 |
+| PATCH | `/api/v1/groups/{id}` | 修改群名称 / 公告 |
+| POST | `/api/v1/groups/{id}/members` | 邀请成员 |
+| DELETE | `/api/v1/groups/{id}/members/{userId}` | 移除成员 / 退群 |
+| PATCH | `/api/v1/groups/{id}/members/{userId}/role` | 设置管理员 / 取消 |
+| GET | `/api/v1/notifications` | 通知列表 |
+| GET | `/api/v1/notifications/unread-count` | 未读通知数 |
+| POST | `/api/v1/notifications/read-all` | 全部已读 |
+| WS | `/ws?token=<accessToken>` | 实时消息 + NOTIFY 通知推送 |
 | GET | `/actuator/health` | 健康检查 |
 
 快速验证：
@@ -182,7 +200,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 |--------|------|
 | M0 | 需求 / 架构 / 前端原型 / 后端骨架 |
 | M1 | 认证、好友、单聊、WebSocket、ACK、离线消息 |
-| M2 | 群聊、通知、未读数、搜索 |
+| M2 | ✅ 群聊、成员管理、通知中心（消息全文搜索待后续） |
 | M3 | 朋友圈、红包（Lua + Kafka + 对账） |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
 | M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |

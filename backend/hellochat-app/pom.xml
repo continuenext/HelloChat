@@ -39,6 +39,14 @@
             <artifactId>hellochat-realtime</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.hellochat</groupId>
+            <artifactId>hellochat-group</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hellochat</groupId>
+            <artifactId>hellochat-notify</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>

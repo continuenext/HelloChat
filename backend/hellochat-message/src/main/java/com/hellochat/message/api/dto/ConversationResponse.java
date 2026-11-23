@@ -6,6 +6,8 @@ public record ConversationResponse(
         Long conversationId,
         String type,
         UserSummary peer,
+        String name,
+        long memberCount,
         long lastSeq,
         long unreadCount,
         MessageResponse lastMessage,

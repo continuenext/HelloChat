@@ -2,6 +2,7 @@ package com.hellochat.contact.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.contact.api.dto.BlacklistResponse;
 import com.hellochat.contact.api.dto.FriendRequestResponse;
@@ -15,6 +16,7 @@ import com.hellochat.contact.infrastructure.mapper.FriendMapper;
 import com.hellochat.contact.infrastructure.mapper.FriendRequestMapper;
 import com.hellochat.user.application.UserService;
 import com.hellochat.user.domain.User;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,15 +30,18 @@ public class ContactService {
     private final FriendMapper friendMapper;
     private final BlacklistMapper blacklistMapper;
     private final UserService userService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public ContactService(FriendRequestMapper friendRequestMapper,
                           FriendMapper friendMapper,
                           BlacklistMapper blacklistMapper,
-                          UserService userService) {
+                          UserService userService,
+                          ApplicationEventPublisher eventPublisher) {
         this.friendRequestMapper = friendRequestMapper;
         this.friendMapper = friendMapper;
         this.blacklistMapper = blacklistMapper;
         this.userService = userService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -68,6 +73,16 @@ public class ContactService {
         request.setStatus(FriendRequest.STATUS_PENDING);
         request.setCreatedAt(LocalDateTime.now());
         friendRequestMapper.insert(request);
+
+        User fromUser = userService.findById(fromUserId);
+        String fromName = fromUser.getNickname() != null ? fromUser.getNickname() : fromUser.getUsername();
+        eventPublisher.publishEvent(new NotificationEvent(
+                toUserId,
+                NotificationEvent.FRIEND_REQUEST,
+                "新的好友申请",
+                fromName + " 请求添加你为好友",
+                String.valueOf(request.getId())
+        ));
     }
 
     public List<FriendRequestResponse> listIncomingRequests(Long userId) {
@@ -88,6 +103,16 @@ public class ContactService {
         friendRequestMapper.updateById(request);
         addFriend(userId, request.getFromUserId());
         addFriend(request.getFromUserId(), userId);
+
+        User accepter = userService.findById(userId);
+        String accepterName = accepter.getNickname() != null ? accepter.getNickname() : accepter.getUsername();
+        eventPublisher.publishEvent(new NotificationEvent(
+                request.getFromUserId(),
+                NotificationEvent.FRIEND_ACCEPTED,
+                "好友申请已通过",
+                accepterName + " 已通过你的好友申请",
+                null
+        ));
     }
 
     @Transactional

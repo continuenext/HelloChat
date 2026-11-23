@@ -9,7 +9,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
         "com.hellochat.user.infrastructure.mapper",
         "com.hellochat.auth.infrastructure.mapper",
         "com.hellochat.contact.infrastructure.mapper",
-        "com.hellochat.message.infrastructure.mapper"
+        "com.hellochat.message.infrastructure.mapper",
+        "com.hellochat.group.infrastructure.mapper",
+        "com.hellochat.notify.infrastructure.mapper"
 })
 public class HelloChatApplication {
 

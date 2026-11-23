@@ -171,9 +171,12 @@
     settings: { notifications: local.notifications !== false }
   };
 
-  const server = { me: null, conversations: [], friends: [], requests: [], blacklist: [] };
+  const server = { me: null, conversations: [], friends: [], requests: [], blacklist: [], groups: [] };
   const messageCache = new Map();
+  const groupCache = new Map();
   const loadingConversations = new Set();
+  let notifyUnread = 0;
+  let notifications = [];
 
   let view = 'chats';
   let listQuery = '';
@@ -203,6 +206,7 @@
       id: 'm_' + message.id,
       serverMsgId: String(message.id),
       clientMsgId: message.clientMsgId,
+      senderId: message.senderId == null ? '' : String(message.senderId),
       seq: Number(message.seq),
       self,
       type: 'text',
@@ -211,6 +215,27 @@
       createdAt: message.createdAt,
       status: self ? '已发送' : undefined
     };
+  }
+
+  function mapGroupMembers(members) {
+    return (members || []).map((member) => {
+      const name = member.nickname || member.username || '群成员';
+      return {
+        id: String(member.userId),
+        name,
+        username: member.username || '',
+        role: member.role || 'MEMBER',
+        emoji: firstChar(name),
+        color: colorFor(member.userId),
+        signature: ''
+      };
+    });
+  }
+
+  function groupRoleName(role) {
+    if (role === 'OWNER') return '群主';
+    if (role === 'ADMIN') return '管理员';
+    return '成员';
   }
 
   function lastMessagePreview(last) {
@@ -223,10 +248,36 @@
   }
 
   function conversationToChat(conversation) {
+    const convId = String(conversation.conversationId);
+    const cachedGroup = groupCache.get(convId);
+    if (conversation.type === 'GROUP') {
+      const name = (cachedGroup && cachedGroup.name) || conversation.name || '群聊';
+      return {
+        id: 'srv_' + convId,
+        serverId: convId,
+        server: true,
+        type: 'group',
+        name,
+        username: '',
+        peerId: '',
+        emoji: '👥',
+        color: colorFor(convId),
+        online: false,
+        unread: Number(conversation.unreadCount || 0),
+        lastTime: formatListTime(conversation.updatedAt),
+        lastSeq: Number(conversation.lastSeq || 0),
+        serverPreview: lastMessagePreview(conversation.lastMessage),
+        messages: messageCache.get(convId) || [],
+        memberCount: Number((cachedGroup && cachedGroup.memberCount) || conversation.memberCount || 0),
+        myRole: cachedGroup ? cachedGroup.myRole : null,
+        group: cachedGroup || null,
+        members: cachedGroup ? mapGroupMembers(cachedGroup.members) : []
+      };
+    }
+
     const peer = conversation.peer || {};
     const peerId = peer.id == null ? '' : String(peer.id);
-    const name = peer.nickname || peer.username || '会话';
-    const convId = String(conversation.conversationId);
+    const name = peer.nickname || peer.username || conversation.name || '会话';
     return {
       id: 'srv_' + convId,
       serverId: convId,
@@ -242,7 +293,8 @@
       lastTime: formatListTime(conversation.updatedAt),
       lastSeq: Number(conversation.lastSeq || 0),
       serverPreview: lastMessagePreview(conversation.lastMessage),
-      messages: messageCache.get(convId) || []
+      messages: messageCache.get(convId) || [],
+      memberCount: 2
     };
   }
 
@@ -302,14 +354,16 @@
 
   async function refreshContacts() {
     try {
-      const [friends, requests, blacklist] = await Promise.all([
+      const [friends, requests, blacklist, groups] = await Promise.all([
         window.HCApi.request('/friends'),
         window.HCApi.request('/friends/requests'),
-        window.HCApi.request('/blacklist')
+        window.HCApi.request('/blacklist'),
+        window.HCApi.request('/groups')
       ]);
       server.friends = friends || [];
       server.requests = requests || [];
       server.blacklist = blacklist || [];
+      server.groups = groups || [];
       state.contacts.friends = server.friends.map((friend) => {
         const name = friend.remark || friend.nickname || friend.username;
         return {
@@ -328,7 +382,15 @@
           message: request.message || '', time: formatListTime(request.createdAt)
         };
       });
-      state.contacts.groups = [];
+      state.contacts.groups = server.groups.map((group) => ({
+        id: String(group.id),
+        conversationId: String(group.conversationId),
+        name: group.name,
+        memberCount: Number(group.memberCount || 0),
+        myRole: group.myRole,
+        emoji: '👥',
+        color: colorFor(group.conversationId)
+      }));
       state.blacklist = server.blacklist.map((entry) => String(entry.userId));
       state.blacklistUsers = server.blacklist.map((entry) => {
         const name = entry.nickname || entry.username || '用户';
@@ -340,6 +402,90 @@
     } catch (e) {
       handleLoadError(e);
       throw e;
+    }
+  }
+
+  function applyGroupDetailToChat(chat, detail) {
+    if (!chat || !detail) return;
+    groupCache.set(chat.serverId, detail);
+    chat.group = detail;
+    chat.groupId = String(detail.id);
+    chat.name = detail.name || chat.name;
+    chat.memberCount = Number(detail.memberCount || 0);
+    chat.myRole = detail.myRole;
+    chat.notice = detail.notice || '';
+    chat.ownerId = detail.ownerId == null ? '' : String(detail.ownerId);
+    chat.members = mapGroupMembers(detail.members);
+  }
+
+  async function loadGroupDetail(chat) {
+    if (!chat || !chat.server || chat.type !== 'group') return;
+    try {
+      const detail = await window.HCApi.request('/groups/conversation/' + chat.serverId);
+      applyGroupDetailToChat(chat, detail);
+      if (isActiveChat(chat.id)) {
+        refreshMessages();
+        renderDetail();
+        renderListContent();
+      }
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function refreshNotificationCount() {
+    try {
+      const data = await window.HCApi.request('/notifications/unread-count');
+      notifyUnread = Number((data && data.count) || 0);
+      updateBadges();
+    } catch (e) { /* ignore */ }
+  }
+
+  async function openNotifications() {
+    try {
+      const list = await window.HCApi.request('/notifications?limit=50');
+      notifications = list || [];
+      const rows = notifications.length
+        ? notifications.map((notification) => {
+            const icon = notification.type === 'FRIEND_REQUEST' ? '👋'
+              : notification.type === 'FRIEND_ACCEPTED' ? '✅'
+              : notification.type === 'GROUP_INVITE' ? '👥'
+              : notification.type === 'GROUP_REMOVED' ? '🚪' : '🔔';
+            return '<div class="request-row">' +
+              '<div class="avatar sm" style="background:var(--panel-3);color:var(--text)">' + icon + '</div>' +
+              '<div class="request-info"><div class="request-name">' + esc(notification.title) + '</div>' +
+              '<div class="request-msg">' + esc(notification.content || '') + ' · ' +
+              esc(formatListTime(notification.createdAt)) + '</div></div>' +
+              (notification.read ? '' : '<span class="tag">未读</span>') +
+            '</div>';
+          }).join('')
+        : '<div class="empty"><div class="empty-icon">🔔</div>暂无通知</div>';
+      openModal('<h3>通知</h3>' + rows +
+        '<div class="modal-actions"><button class="btn-primary" data-action="modal-close">知道了</button></div>');
+      await window.HCApi.request('/notifications/read-all', { method: 'POST' });
+      notifyUnread = 0;
+      updateBadges();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function handleNotify(frame) {
+    const message = frame.content
+      ? frame.title + '：' + frame.content
+      : frame.title || '收到一条通知';
+    toast(message);
+    notifyUnread += 1;
+    updateBadges();
+    if (frame.notifyType === 'FRIEND_REQUEST' || frame.notifyType === 'FRIEND_ACCEPTED') {
+      refreshContacts()
+        .then(() => { if (view === 'contacts') render(); else renderListContent(); })
+        .catch(() => {});
+    }
+    if (frame.notifyType === 'GROUP_INVITE' || frame.notifyType === 'GROUP_REMOVED') {
+      Promise.all([refreshContacts(), refreshConversations()])
+        .then(() => softRender())
+        .catch(() => {});
     }
   }
 
@@ -476,6 +622,9 @@
       case 'ERROR':
         handleWsError(frame);
         break;
+      case 'NOTIFY':
+        handleNotify(frame);
+        break;
       default:
         break;
     }
@@ -602,6 +751,7 @@
     rebuildChats();
     render();
     connectWs();
+    refreshNotificationCount().catch(() => {});
     syncAll().catch((e) => {
       if (window.HCApi.isAuthError(e)) onAuthLost();
     });
@@ -654,6 +804,9 @@
       wsClient = null;
       wsStatus = 'offline';
       messageCache.clear();
+      groupCache.clear();
+      notifyUnread = 0;
+      notifications = [];
       state.loggedIn = false;
       state.chats = [];
       state.contacts = { friends: [], requests: [], groups: [] };
@@ -747,6 +900,7 @@
     setDot('chatsDot', chatUnread);
     setDot('contactsDot', requests);
     setDot('aiDot', 0);
+    setDot('notifyDot', notifyUnread);
 
     document.title = chatUnread
       ? '(' + chatUnread + ') HelloChat · 智能即时通讯'
@@ -826,8 +980,25 @@
       '<div class="chat-main"><div class="chat-row"><span class="chat-name">新的朋友</span><span class="chat-time">' + (requests.length ? requests.length + ' 条' : '暂无') + '</span></div>' +
       '<div class="chat-row"><span class="chat-preview">好友申请与验证消息</span>' + (requests.length ? '<span class="unread">' + requests.length + '</span>' : '') + '</div></div></div>';
 
+    html += '<div class="chat-item" data-action="create-group">' +
+      '<div class="avatar" style="background:linear-gradient(135deg,#14b8a6,#0ea5e9)">👥</div>' +
+      '<div class="chat-main"><div class="chat-row"><span class="chat-name">发起群聊</span></div>' +
+      '<div class="chat-row"><span class="chat-preview">选择好友创建群聊</span></div></div></div>';
+
+    const groups = state.contacts.groups.filter((group) =>
+      !query || group.name.toLowerCase().includes(query));
     html += '<div class="list-label">群聊</div>';
-    html += '<div class="empty" style="padding:14px 12px;text-align:left;font-size:12px">群聊将在 M2 接入</div>';
+    if (!groups.length) {
+      html += '<div class="empty" style="padding:14px 12px;text-align:left;font-size:12px">暂无群聊，点击右上角 + 发起</div>';
+    } else {
+      html += groups.map((group) =>
+        '<div class="chat-item" data-action="open-group" data-conversation="' + group.conversationId + '">' +
+          avatarHtml({ emoji: '👥', color: group.color }) +
+          '<div class="chat-main"><div class="chat-row"><span class="chat-name">' + esc(group.name) + '</span>' +
+          '<span class="chat-time">' + group.memberCount + ' 人</span></div>' +
+          '<div class="chat-row"><span class="chat-preview">' +
+          (group.myRole === 'OWNER' ? '我创建的群聊' : '群聊') + '</span></div></div></div>').join('');
+    }
 
     html += '<div class="list-label">好友</div>';
     if (!friends.length) {
@@ -875,7 +1046,7 @@
   function subtitleOf(chat) {
     if (!chat) return '';
     if (chat.type === 'ai') return 'AI 助手 · MCP / 知识库 / Skills 演示';
-    if (chat.type === 'group') return (chat.members ? chat.members.length : 0) + ' 位成员';
+    if (chat.type === 'group') return (chat.memberCount || (chat.members ? chat.members.length : 0)) + ' 位成员';
     return chat.username ? '@' + chat.username : 'HelloChat 用户';
   }
 
@@ -923,14 +1094,27 @@
     return list.map((message) => messageHtml(chat, message)).join('');
   }
 
+  function senderEntity(chat, message) {
+    if (message.self) return state.me;
+    if (chat.type === 'group') {
+      const member = (chat.members || []).find((item) =>
+        String(item.id) === String(message.senderId));
+      if (member) return member;
+      return { name: '群成员', emoji: '?', color: colorFor(message.senderId) };
+    }
+    return chat;
+  }
+
   function messageHtml(chat, message) {
     if (message.type === 'system') {
       return '<div class="sys-msg">' + esc(message.text) + '</div>';
     }
-    const sender = message.self ? state.me : chat;
+    const sender = senderEntity(chat, message);
+    const showSender = chat.type === 'group' && !message.self;
     return '<div class="msg-row ' + (message.self ? 'self' : '') + '">' +
       avatarHtml(sender) +
       '<div class="bubble-wrap">' +
+        (showSender ? '<span class="sender">' + esc(sender.name) + '</span>' : '') +
         bubbleHtml(chat, message) +
         '<span class="meta">' + esc(message.time || '') +
         (message.self && message.status ? ' · ' + esc(message.status) : '') + '</span>' +
@@ -1145,6 +1329,44 @@
           '<div class="cap-item"><span class="cap-dot"></span>会话记忆</div>' +
         '</div></div>' +
         '<div class="detail-card"><h4>说明</h4><p>当前为内置演示回复；M5 接入 AgentScope Java 2.0.x、MCP 与大模型流式输出。</p></div>';
+      return;
+    }
+
+    if (chat.type === 'group') {
+      const members = chat.members || [];
+      const myRole = chat.myRole || 'MEMBER';
+      const canManage = myRole === 'OWNER' || myRole === 'ADMIN';
+      const memberRows = members.map((member) => {
+        const isSelf = String(member.id) === String(state.me.id);
+        let actions = '';
+        if (canManage && !isSelf && member.role !== 'OWNER') {
+          if (myRole === 'OWNER') {
+            actions += '<button class="btn-soft" data-action="group-set-role" data-user-id="' + member.id +
+              '" data-role="' + (member.role === 'ADMIN' ? 'MEMBER' : 'ADMIN') + '">' +
+              (member.role === 'ADMIN' ? '取消管理员' : '设为管理员') + '</button>';
+          }
+          actions += '<button class="btn-soft danger" data-action="group-kick" data-user-id="' + member.id + '">移除</button>';
+        }
+        return '<div class="blacklist-row"><div class="blacklist-left">' + avatarHtml(member, 'sm') +
+          '<span>' + esc(member.name) + '</span>' +
+          '<span class="tag ' + (member.role === 'OWNER' ? '' : 'gray') + '">' + groupRoleName(member.role) + '</span>' +
+          (isSelf ? '<span class="tag">我</span>' : '') + '</div>' +
+          '<div style="display:flex;gap:6px">' + actions + '</div></div>';
+      }).join('');
+
+      panel.innerHTML =
+        '<div class="detail-head"><span>群聊信息</span>' + closeButton + '</div>' +
+        '<div class="detail-profile">' + avatarHtml({ emoji: '👥', color: chat.color }, 'lg') +
+          '<div class="detail-name">' + esc(chat.name) + '</div>' +
+          '<div class="detail-id">' + (chat.memberCount || members.length) + ' 位成员</div>' +
+          '<span class="tag">' + groupRoleName(myRole) + '</span></div>' +
+        '<div class="detail-card"><h4>群公告</h4><p>' + esc(chat.notice || '暂无群公告') + '</p></div>' +
+        (canManage ? '<button class="btn-soft" data-action="group-edit-notice">编辑群公告</button>' : '') +
+        '<div class="detail-card"><h4>群成员</h4>' +
+          (memberRows || '<div class="empty" style="padding:14px">加载中…</div>') + '</div>' +
+        (canManage ? '<button class="btn-soft" data-action="group-add-members">邀请成员</button>' : '') +
+        '<button class="btn-soft danger" data-action="group-leave">' +
+          (myRole === 'OWNER' ? '群主暂不能退群' : '退出群聊') + '</button>';
       return;
     }
 
@@ -1452,6 +1674,184 @@
     toast('🧧 抢到 ¥' + amount + '，已存入零钱（演示）');
   }
 
+  /* ---------------- 群聊操作 ---------------- */
+  function openCreateGroupModal() {
+    const friends = state.contacts.friends;
+    if (!friends.length) {
+      toast('先添加好友，再发起群聊');
+      return;
+    }
+    openModal(
+      '<h3>发起群聊</h3>' +
+      '<form id="createGroupForm">' +
+        '<div class="field"><label>群名称</label><input name="name" placeholder="给群聊起个名字" maxlength="64" required></div>' +
+        '<div class="field"><label>选择成员</label><div class="check-list">' +
+          friends.map((friend) =>
+            '<label class="check-row"><input type="checkbox" name="member" value="' + friend.id + '">' +
+            avatarHtml(friend, 'sm') + '<span class="name">' + esc(friend.name) + '</span></label>').join('') +
+        '</div></div>' +
+        '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">取消</button>' +
+        '<button type="submit" class="btn-primary">创建群聊</button></div>' +
+      '</form>'
+    );
+  }
+
+  async function submitCreateGroup(form) {
+    const data = new FormData(form);
+    const name = String(data.get('name') || '').trim();
+    const memberIds = data.getAll('member');
+    if (!name) { toast('请填写群名称'); return; }
+    if (!memberIds.length) { toast('请至少选择一位成员'); return; }
+    try {
+      const detail = await window.HCApi.request('/groups', {
+        method: 'POST', body: { name, memberIds }
+      });
+      groupCache.set(String(detail.conversationId), detail);
+      closeModal();
+      await Promise.all([refreshConversations(), refreshContacts()]);
+      const chat = state.chats.find((item) => item.serverId === String(detail.conversationId));
+      if (chat) {
+        applyGroupDetailToChat(chat, detail);
+        openChat(chat.id);
+      } else {
+        render();
+      }
+      toast('群聊「' + name + '」创建成功');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openGroupByConversation(conversationId) {
+    let chat = state.chats.find((item) => item.serverId === String(conversationId));
+    if (!chat) {
+      await refreshConversations().catch(() => {});
+      chat = state.chats.find((item) => item.serverId === String(conversationId));
+    }
+    if (chat) openChat(chat.id);
+    else toast('群聊同步失败，请稍后重试');
+  }
+
+  function currentGroupChat() {
+    const chat = activeChat();
+    return chat && chat.type === 'group' && chat.groupId ? chat : null;
+  }
+
+  async function editGroupNotice() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    if (chat.myRole !== 'OWNER' && chat.myRole !== 'ADMIN') {
+      toast('需要群主或管理员权限');
+      return;
+    }
+    const value = prompt('修改群公告', chat.notice || '');
+    if (value === null) return;
+    try {
+      const detail = await window.HCApi.request('/groups/' + chat.groupId, {
+        method: 'PATCH', body: { notice: value.trim() }
+      });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      toast('群公告已更新');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function openAddGroupMembersModal() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const existing = new Set((chat.members || []).map((member) => String(member.id)));
+    const friends = state.contacts.friends.filter((friend) => !existing.has(String(friend.id)));
+    if (!friends.length) {
+      toast('没有可邀请的好友');
+      return;
+    }
+    openModal(
+      '<h3>邀请成员 · ' + esc(chat.name) + '</h3>' +
+      '<form id="addGroupMembersForm" data-group="' + chat.groupId + '">' +
+        '<div class="field"><label>选择好友</label><div class="check-list">' +
+          friends.map((friend) =>
+            '<label class="check-row"><input type="checkbox" name="member" value="' + friend.id + '">' +
+            avatarHtml(friend, 'sm') + '<span class="name">' + esc(friend.name) + '</span></label>').join('') +
+        '</div></div>' +
+        '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">取消</button>' +
+        '<button type="submit" class="btn-primary">邀请</button></div>' +
+      '</form>'
+    );
+  }
+
+  async function submitAddGroupMembers(form) {
+    const chat = currentGroupChat();
+    const memberIds = new FormData(form).getAll('member');
+    if (!chat || !memberIds.length) {
+      toast('请选择要邀请的成员');
+      return;
+    }
+    try {
+      const detail = await window.HCApi.request('/groups/' + form.dataset.group + '/members', {
+        method: 'POST', body: { memberIds }
+      });
+      applyGroupDetailToChat(chat, detail);
+      closeModal();
+      await refreshConversations();
+      renderDetail();
+      toast('成员已加入群聊');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function leaveGroup() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    if (chat.myRole === 'OWNER') {
+      toast('群主暂不能退群（M3 支持转让）');
+      return;
+    }
+    if (!confirm('确定退出群聊「' + chat.name + '」吗？')) return;
+    try {
+      await window.HCApi.request('/groups/' + chat.groupId + '/members/' + state.me.id, { method: 'DELETE' });
+      detailOpen = false;
+      await Promise.all([refreshConversations(), refreshContacts()]);
+      render();
+      toast('已退出群聊');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function kickGroupMember(userId) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    if (!confirm('确定将该成员移出群聊吗？')) return;
+    try {
+      await window.HCApi.request('/groups/' + chat.groupId + '/members/' + userId, { method: 'DELETE' });
+      const detail = await window.HCApi.request('/groups/' + chat.groupId);
+      applyGroupDetailToChat(chat, detail);
+      await refreshConversations();
+      renderDetail();
+      toast('已移除成员');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function setGroupRole(userId, role) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    try {
+      const detail = await window.HCApi.request(
+        '/groups/' + chat.groupId + '/members/' + userId + '/role',
+        { method: 'PATCH', body: { role } });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      toast(role === 'ADMIN' ? '已设为管理员' : '已取消管理员');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   /* ---------------- 联系人操作 ---------------- */
   async function chatWithContact(friendId) {
     try {
@@ -1654,7 +2054,10 @@
     render();
     const input = $('#msgInput');
     if (input) input.focus();
-    if (chat.server) loadMessages(chat, true);
+    if (chat.server) {
+      if (chat.type === 'group') loadGroupDetail(chat);
+      loadMessages(chat, true);
+    }
     updateBadges();
   }
 
@@ -1864,10 +2267,34 @@
         break;
       case 'list-action':
         if (view === 'contacts') openAddFriendModal();
-        else toast('群聊功能将在 M2 接入');
+        else openCreateGroupModal();
         break;
       case 'add-friend':
         openAddFriendModal();
+        break;
+      case 'create-group':
+        openCreateGroupModal();
+        break;
+      case 'open-group':
+        openGroupByConversation(element.dataset.conversation);
+        break;
+      case 'open-notifications':
+        openNotifications();
+        break;
+      case 'group-edit-notice':
+        editGroupNotice();
+        break;
+      case 'group-add-members':
+        openAddGroupMembersModal();
+        break;
+      case 'group-leave':
+        leaveGroup();
+        break;
+      case 'group-kick':
+        kickGroupMember(element.dataset.userId);
+        break;
+      case 'group-set-role':
+        setGroupRole(element.dataset.userId, element.dataset.role);
         break;
       case 'open-requests':
         openRequestsModal();
@@ -2028,6 +2455,14 @@
     }
     if (form.id === 'redPacketForm') {
       submitRedPacket(form);
+      return;
+    }
+    if (form.id === 'createGroupForm') {
+      submitCreateGroup(form);
+      return;
+    }
+    if (form.id === 'addGroupMembersForm') {
+      submitAddGroupMembers(form);
       return;
     }
     if (form.id === 'momentForm') {

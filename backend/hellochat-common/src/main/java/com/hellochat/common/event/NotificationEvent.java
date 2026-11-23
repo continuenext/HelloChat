@@ -1,0 +1,18 @@
+package com.hellochat.common.event;
+
+/**
+ * 站内通知事件：contact / group 等模块发布，notify 模块持久化，realtime 模块实时推送。
+ * 阶段 1 使用 Spring 事件；拆微服务后可替换为 Kafka。
+ */
+public record NotificationEvent(
+        Long userId,
+        String type,
+        String title,
+        String content,
+        String payload
+) {
+    public static final String FRIEND_REQUEST = "FRIEND_REQUEST";
+    public static final String FRIEND_ACCEPTED = "FRIEND_ACCEPTED";
+    public static final String GROUP_INVITE = "GROUP_INVITE";
+    public static final String GROUP_REMOVED = "GROUP_REMOVED";
+}

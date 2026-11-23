@@ -19,10 +19,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -85,6 +88,71 @@ public class ConversationService {
         return toResponse(conversation, mine);
     }
 
+    @Transactional
+    public Conversation createGroupConversation(Long ownerId, String name, Collection<Long> memberIds) {
+        Conversation conversation = new Conversation();
+        conversation.setType(Conversation.TYPE_GROUP);
+        conversation.setName(name);
+        conversation.setOwnerId(ownerId);
+        conversation.setLastSeq(0L);
+        conversation.setCreatedAt(LocalDateTime.now());
+        conversation.setUpdatedAt(LocalDateTime.now());
+        conversationMapper.insert(conversation);
+
+        addMember(conversation.getId(), ownerId);
+        Set<Long> unique = new HashSet<>(memberIds);
+        for (Long memberId : unique) {
+            if (!ownerId.equals(memberId)) {
+                addMember(conversation.getId(), memberId);
+            }
+        }
+        return conversation;
+    }
+
+    @Transactional
+    public void addMembers(Long conversationId, Collection<Long> userIds) {
+        for (Long userId : new HashSet<>(userIds)) {
+            Long count = memberMapper.selectCount(new LambdaQueryWrapper<ConversationMember>()
+                    .eq(ConversationMember::getConversationId, conversationId)
+                    .eq(ConversationMember::getUserId, userId));
+            if (count == 0) {
+                addMember(conversationId, userId);
+            }
+        }
+    }
+
+    @Transactional
+    public void removeMember(Long conversationId, Long userId) {
+        memberMapper.delete(new LambdaQueryWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId)
+                .eq(ConversationMember::getUserId, userId));
+    }
+
+    @Transactional
+    public void updateName(Long conversationId, String name) {
+        Conversation conversation = conversationMapper.selectById(conversationId);
+        if (conversation == null) {
+            return;
+        }
+        conversation.setName(name);
+        conversation.setUpdatedAt(LocalDateTime.now());
+        conversationMapper.updateById(conversation);
+    }
+
+    public long countMembers(Long conversationId) {
+        Long count = memberMapper.selectCount(new LambdaQueryWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId));
+        return count == null ? 0 : count;
+    }
+
+    public List<Long> memberIds(Long conversationId) {
+        return memberMapper.selectList(new LambdaQueryWrapper<ConversationMember>()
+                        .eq(ConversationMember::getConversationId, conversationId))
+                .stream()
+                .map(ConversationMember::getUserId)
+                .toList();
+    }
+
     public List<ConversationResponse> listConversations(Long userId) {
         List<ConversationMember> members = memberMapper.selectList(
                 new LambdaQueryWrapper<ConversationMember>()
@@ -139,6 +207,8 @@ public class ConversationService {
                         .ne(Message::getSenderId, member.getUserId()));
 
         UserSummary peer = null;
+        String name = conversation.getName();
+        long memberCount = 2L;
         if (Conversation.TYPE_SINGLE.equals(conversation.getType())) {
             ConversationMember other = memberMapper.selectOne(
                     new LambdaQueryWrapper<ConversationMember>()
@@ -146,14 +216,20 @@ public class ConversationService {
                             .ne(ConversationMember::getUserId, member.getUserId())
                             .last("LIMIT 1"));
             if (other != null) {
-                peer = UserSummary.from(userService.findById(other.getUserId()));
+                UserSummary summary = UserSummary.from(userService.findById(other.getUserId()));
+                peer = summary;
+                name = summary.nickname();
             }
+        } else {
+            memberCount = countMembers(conversation.getId());
         }
 
         return new ConversationResponse(
                 conversation.getId(),
                 conversation.getType(),
                 peer,
+                name,
+                memberCount,
                 conversation.getLastSeq() == null ? 0L : conversation.getLastSeq(),
                 unread == null ? 0L : unread,
                 lastMessage == null ? null : MessageResponse.from(lastMessage),

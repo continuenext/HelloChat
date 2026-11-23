@@ -24,6 +24,8 @@
         <module>hellochat-auth</module>
         <module>hellochat-contact</module>
         <module>hellochat-message</module>
+        <module>hellochat-group</module>
+        <module>hellochat-notify</module>
         <module>hellochat-realtime</module>
         <module>hellochat-app</module>
     </modules>
@@ -65,6 +67,16 @@
             <dependency>
                 <groupId>com.hellochat</groupId>
                 <artifactId>hellochat-realtime</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellochat</groupId>
+                <artifactId>hellochat-group</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellochat</groupId>
+                <artifactId>hellochat-notify</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
