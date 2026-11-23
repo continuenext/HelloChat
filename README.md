@@ -63,7 +63,7 @@ HelloChat/
 │       └── app.js         # UI 与业务逻辑
 ├── scripts/
 │   └── deploy-demo.sh     # 部署原型到 Nginx
-└── backend/               # M0 骨架（JDK 17 + Spring Boot 3.3）
+└── backend/               # JDK 21 + Spring Boot 3.3
     ├── pom.xml            # 父 POM
     ├── docker-compose.yml # MySQL / Redis / MinIO
     ├── scripts/           # dev-up / dev-down / start-app / stop-app
@@ -90,7 +90,7 @@ Nginx 配置位于 `/etc/nginx/conf.d/default.conf` 的 `/hellochat/` location�
 
 ## 后端快速开始（开发环境）
 
-环境要求：JDK 17、Maven 3.9+、Docker Compose v2（本机已安装于 `/opt/jdk17`、`/opt/maven`）。
+环境要求：**JDK 21**（AgentScope Java 要求）、Maven 3.9+、Docker Compose v2（本机已安装于 `/opt/jdk21`、`/opt/maven`）。
 
 ```bash
 cd backend
@@ -165,7 +165,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 
 | 领域 | 选型 |
 |------|------|
-| 后端 | Java 17+ · Spring Boot 3.x · Maven 多模块（模块化单体） |
+| 后端 | Java 21 · Spring Boot 3.x · Maven 多模块（模块化单体） |
 | 实时通信 | Netty · WebSocket · 多级 ACK |
 | 存储 | MySQL 8 · Redis 7 · MinIO |
 | 异步与搜索（阶段 2） | Kafka · Elasticsearch |

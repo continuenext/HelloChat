@@ -7,4 +7,4 @@ if [ ! -f "hellochat-app/target/hellochat-app.jar" ]; then
   mvn -DskipTests package
 fi
 
-exec java -jar hellochat-app/target/hellochat-app.jar
+exec "${JAVA_HOME:-/opt/jdk21}/bin/java" -jar hellochat-app/target/hellochat-app.jar

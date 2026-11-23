@@ -17,7 +17,8 @@ if [ ! -f "$JAR" ]; then
   mvn -DskipTests package
 fi
 
-nohup java -Xms128m -Xmx512m -jar "$JAR" > logs/app.log 2>&1 &
+JAVA_BIN="${JAVA_HOME:-/opt/jdk21}/bin/java"
+nohup "$JAVA_BIN" -Xms128m -Xmx512m -jar "$JAR" > logs/app.log 2>&1 &
 echo $! > "$PID_FILE"
 echo "应用启动中，PID $(cat "$PID_FILE")，日志：logs/app.log"
 echo "健康检查：curl http://127.0.0.1:8080/actuator/health"
