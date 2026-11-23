@@ -49,6 +49,9 @@ app:
     access-ttl-seconds: 900
     refresh-ttl-seconds: 604800
     issuer: hellochat
+  realtime:
+    host: ${REALTIME_HOST:127.0.0.1}
+    port: ${REALTIME_PORT:8081}
 
 management:
   endpoints:

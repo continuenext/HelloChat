@@ -7,6 +7,7 @@ import com.hellochat.contact.application.ContactService;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MessageResponse;
 import com.hellochat.message.api.dto.SendMessageRequest;
+import com.hellochat.message.api.dto.SyncResponse;
 import com.hellochat.message.domain.Conversation;
 import com.hellochat.message.domain.ConversationMember;
 import com.hellochat.message.domain.Message;
@@ -120,6 +121,52 @@ public class MessageService {
             member.setUpdatedAt(LocalDateTime.now());
             memberMapper.updateById(member);
         }
+    }
+
+    /**
+     * 离线消息增量同步：拉取 seq > afterSeq 的消息，按升序返回。
+     */
+    public SyncResponse sync(Long userId, Long conversationId, Long afterSeq, int limit) {
+        Conversation conversation = requireConversation(conversationId);
+        requireMember(conversationId, userId);
+
+        int size = Math.max(1, Math.min(limit, 200));
+        long cursor = afterSeq == null ? 0L : Math.max(0L, afterSeq);
+        List<Message> messages = messageMapper.selectList(
+                new LambdaQueryWrapper<Message>()
+                        .eq(Message::getConversationId, conversationId)
+                        .gt(Message::getSeq, cursor)
+                        .orderByAsc(Message::getSeq)
+                        .last("LIMIT " + size));
+
+        List<MessageResponse> responses = messages.stream().map(MessageResponse::from).toList();
+        long lastSeq = conversation.getLastSeq() == null ? 0L : conversation.getLastSeq();
+        Long nextAfterSeq = responses.isEmpty() ? null : responses.get(responses.size() - 1).seq();
+        boolean hasMore = nextAfterSeq != null && nextAfterSeq < lastSeq;
+        return new SyncResponse(responses, lastSeq, hasMore, nextAfterSeq);
+    }
+
+    public List<Long> memberIds(Long conversationId) {
+        return memberMapper.selectList(
+                        new LambdaQueryWrapper<ConversationMember>()
+                                .eq(ConversationMember::getConversationId, conversationId))
+                .stream()
+                .map(ConversationMember::getUserId)
+                .toList();
+    }
+
+    public boolean isMember(Long conversationId, Long userId) {
+        return memberMapper.selectCount(new LambdaQueryWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId)
+                .eq(ConversationMember::getUserId, userId)) > 0;
+    }
+
+    public Message getMessage(Long conversationId, Long messageId) {
+        Message message = messageMapper.selectById(messageId);
+        if (message == null || !message.getConversationId().equals(conversationId)) {
+            return null;
+        }
+        return message;
     }
 
     private void checkSingleConversationPermission(Conversation conversation, Long userId) {

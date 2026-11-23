@@ -60,7 +60,7 @@
 
     <form id="loginForm">
       <label for="loginAccount">账号</label>
-      <input id="loginAccount" placeholder="输入账号 / 邮箱 / 手机号" autocomplete="username">
+      <input id="loginAccount" placeholder="输入用户名" autocomplete="username">
       <label for="loginNick" id="nickLabel" class="hidden">昵称</label>
       <input id="loginNick" class="hidden" placeholder="给自己起个昵称" autocomplete="nickname">
       <label for="loginPassword">密码</label>
@@ -68,7 +68,8 @@
       <button class="btn-primary login-submit" type="submit" id="loginBtn">进入 HelloChat</button>
     </form>
 
-    <p class="login-hint">原型演示环境 · 任意账号密码均可进入</p>
+    <p class="login-hint">演示账号：demo001 / demo123456 · 也可注册新账号</p>
+    <p class="login-hint" style="margin-top:6px">用户名 3-32 位字母/数字/下划线 · 密码至少 6 位</p>
     <div class="login-foot">
       <span>MCP</span><i></i><span>知识库 RAG</span><i></i><span>Skills</span><i></i><span>AgentScope Java</span>
     </div>
@@ -140,6 +141,8 @@
 <div class="toast-root" id="toastRoot"></div>
 <div class="call-root hidden" id="callRoot"></div>
 
+<script src="js/api.js"></script>
+<script src="js/ws.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

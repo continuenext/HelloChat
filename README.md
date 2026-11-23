@@ -14,10 +14,10 @@
 | 模块划分 | ✅ v0.1（`docs/modules.md`） |
 | Web 前端原型 | ✅ 已完成并部署 |
 | 后端骨架 | ✅ M0：Maven 多模块 + Docker Compose + 认证/用户接口 |
-| M1 核心接口 | ✅ 好友 / 拉黑 / 单聊 REST（WebSocket 与前端对接待做） |
+| M1 单聊闭环 | ✅ 好友 / 拉黑 / 单聊 / WebSocket 实时消息 / ACK / 离线同步 / 前端接入 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
-### 前端原型
+### Web 客户端
 
 访问地址：
 
@@ -25,18 +25,22 @@
 http://<服务器公网IP>/hellochat/
 ```
 
-> 由现有 Nginx（80 端口）以子路径方式托管；任意账号密码即可登录（演示环境，数据保存在浏览器 localStorage）。
+演示账号：`demo001 / demo123456`，也可以注册新账号（用户名 3-32 位字母/数字/下划线，密码至少 6 位）。
 
-原型包含：
+已对接真实后端：
 
-- 登录 / 注册界面
-- 会话列表、单聊、群聊
-- 好友通讯录、好友申请、拉黑、删除
-- 朋友圈发布、点赞、评论
-- 红包发送与领取（演示逻辑）
-- 语音 / 视频呼叫界面（原型演示）
-- AI 助手对话（模拟 MCP / 知识库 / Skills 能力）
-- 深色模式、个人设置
+- 登录 / 注册（JWT 双令牌，自动刷新）
+- 会话列表、单聊、历史消息、未读数
+- 好友搜索、好友申请、接受/拒绝、删除好友、拉黑
+- WebSocket 实时收发、ACK / 送达 / 已读回执、断线重连
+- 离线消息增量同步
+
+仍为本地演示（后续里程碑接入）：
+
+- AI 助手（M5：AgentScope Java + MCP + 知识库 + Skills）
+- 朋友圈（M3）
+- 红包（M3）、语音/视频呼叫界面（M4）
+- 群聊（M2）
 
 ---
 
@@ -50,10 +54,13 @@ HelloChat/
 │   ├── architecture.md    # 架构设计
 │   ├── modules.md         # 模块划分与开发指南
 │   └── security.md        # 安全基线与上线检查清单
-├── frontend/              # 前端原型（原生 HTML/CSS/JS，无构建依赖）
+├── frontend/              # Web 客户端（原生 HTML/CSS/JS，无构建依赖）
 │   ├── index.html
 │   ├── css/style.css
-│   └── js/app.js
+│   └── js/
+│       ├── api.js         # API 客户端 + JWT 自动刷新
+│       ├── ws.js          # WebSocket 客户端 + 心跳/重连
+│       └── app.js         # UI 与业务逻辑
 ├── scripts/
 │   └── deploy-demo.sh     # 部署原型到 Nginx
 └── backend/               # M0 骨架（JDK 17 + Spring Boot 3.3）
@@ -97,11 +104,12 @@ bash scripts/start-app.sh
 # 3. 健康检查
 curl http://127.0.0.1:8080/actuator/health
 
-# 4. M1 端到端测试（好友申请 -> 单聊 -> 幂等 -> 未读/已读 -> 拉黑 -> 删好友）
-bash scripts/e2e-m1.sh
+# 4. M1 端到端测试
+bash scripts/e2e-m1.sh      # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
+node scripts/ws-e2e.mjs     # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
 ```
 
-> 后端只监听 `127.0.0.1:8080`，不对公网暴露；由 Nginx 反向代理对外提供服务。
+> 后端只监听 `127.0.0.1:8080`（REST）与 `127.0.0.1:8081`（WebSocket），不对公网直接暴露；由 Nginx 通过 `/api` 与 `/ws` 反向代理对外服务。
 
 | 组件 | 地址 | 账号 |
 |------|------|------|
@@ -134,8 +142,10 @@ bash scripts/e2e-m1.sh
 | POST | `/api/v1/conversations/single` | 创建（或获取）单聊会话 |
 | GET | `/api/v1/conversations` | 会话列表（含未读数、最后一条消息） |
 | GET | `/api/v1/conversations/{id}/messages` | 历史消息（`beforeSeq` 游标分页） |
+| GET | `/api/v1/conversations/{id}/sync` | 离线增量同步（`afterSeq`） |
 | POST | `/api/v1/conversations/{id}/messages` | 发送消息（`clientMsgId` 幂等） |
 | POST | `/api/v1/conversations/{id}/read` | 上报已读 seq |
+| WS | `/ws?token=<accessToken>` | 实时消息：SEND / ACK / PUSH / DELIVERED / READ / PING |
 | GET | `/actuator/health` | 健康检查 |
 
 快速验证：

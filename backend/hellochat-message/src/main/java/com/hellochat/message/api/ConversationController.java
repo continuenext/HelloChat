@@ -10,6 +10,7 @@ import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MarkReadRequest;
 import com.hellochat.message.api.dto.MessageResponse;
 import com.hellochat.message.api.dto.SendMessageRequest;
+import com.hellochat.message.api.dto.SyncResponse;
 import com.hellochat.message.application.ConversationService;
 import com.hellochat.message.application.MessageService;
 import jakarta.validation.Valid;
@@ -59,6 +60,16 @@ public class ConversationController {
             @RequestParam(value = "limit", defaultValue = "20") int limit) {
         return ApiResponse.ok(messageService.history(
                 requireId(principal), conversationId, beforeSeq, limit));
+    }
+
+    @GetMapping("/{id}/sync")
+    public ApiResponse<SyncResponse> sync(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId,
+            @RequestParam(value = "afterSeq", defaultValue = "0") long afterSeq,
+            @RequestParam(value = "limit", defaultValue = "100") int limit) {
+        return ApiResponse.ok(messageService.sync(
+                requireId(principal), conversationId, afterSeq, limit));
     }
 
     @PostMapping("/{id}/messages")
