@@ -690,7 +690,8 @@
       chat.unread = (chat.unread || 0) + 1;
     }
 
-    if (wsClient) {
+    // 只对他人消息回送达回执；自己其他设备的 PUSH 不需要回执
+    if (!message.self && wsClient) {
       wsClient.send({
         type: 'DELIVERED', conversationId: chat.serverId, serverMsgId: message.serverMsgId
       });

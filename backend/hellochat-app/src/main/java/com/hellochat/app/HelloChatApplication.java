@@ -3,8 +3,11 @@ package com.hellochat.app;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 
-@SpringBootApplication(scanBasePackages = "com.hellochat")
+@SpringBootApplication(
+        scanBasePackages = "com.hellochat",
+        exclude = UserDetailsServiceAutoConfiguration.class)
 @MapperScan({
         "com.hellochat.user.infrastructure.mapper",
         "com.hellochat.auth.infrastructure.mapper",

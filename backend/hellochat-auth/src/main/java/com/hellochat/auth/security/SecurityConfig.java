@@ -57,6 +57,9 @@ public class SecurityConfig {
                                 "/api/v1/auth/**",
                                 "/actuator/health",
                                 "/actuator/info",
+                                "/actuator/prometheus",
+                                "/actuator/metrics",
+                                "/actuator/metrics/**",
                                 "/error"
                         ).permitAll()
                         .anyRequest().authenticated())

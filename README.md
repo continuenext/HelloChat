@@ -16,6 +16,7 @@
 | 后端骨架 | ✅ M0：Maven 多模块 + Docker Compose + 认证/用户接口 |
 | M1 单聊闭环 | ✅ 好友 / 拉黑 / 单聊 / WebSocket 实时消息 / ACK / 离线同步 / 前端接入 |
 | M2 群聊与通知 | ✅ 建群 / 成员管理 / 群角色 / 群消息 / 通知中心（ES 搜索待后续） |
+| M2.5 高可用基座 | ✅ WS 多实例路由 / 跨实例推送 / 限流 / 热消息缓存 / Prometheus 指标 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -56,6 +57,7 @@ HelloChat/
 │   ├── requirements.md    # 需求文档
 │   ├── architecture.md    # 架构设计
 │   ├── modules.md         # 模块划分与开发指南
+│   ├── production-architecture.md # 生产高可用/容量/部署方案
 │   └── security.md        # 安全基线与上线检查清单
 ├── frontend/              # Web 客户端（原生 HTML/CSS/JS，无构建依赖）
 │   ├── index.html
@@ -111,10 +113,20 @@ bash scripts/start-app.sh
 curl http://127.0.0.1:8080/actuator/health
 
 # 4. 端到端测试
-bash scripts/e2e-m1.sh       # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
-node scripts/ws-e2e.mjs      # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
-node scripts/group-e2e.mjs   # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
+bash scripts/e2e-m1.sh        # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
+node scripts/ws-e2e.mjs       # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
+node scripts/group-e2e.mjs    # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
+node scripts/hot-cache-e2e.mjs # 热消息缓存命中（5/5）
+
+# 5. 多实例 / 压测（开发验证用）
+#    第二个实例示例：
+#    SERVER_PORT=8082 REALTIME_PORT=8083 REALTIME_INSTANCE_ID=gw2 \
+#      java -Xmx320m -jar hellochat-app/target/hellochat-app.jar
+node scripts/cluster-ws-e2e.mjs  # 跨网关消息/回执/通知（7/7）
+COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 ```
+
+> 高可用/容量/故障降级与生产部署建议见 `docs/production-architecture.md`。
 
 > 后端只监听 `127.0.0.1:8080`（REST）与 `127.0.0.1:8081`（WebSocket），不对公网直接暴露；由 Nginx 通过 `/api` 与 `/ws` 反向代理对外服务。
 
@@ -189,6 +201,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | 异步与搜索（阶段 2） | Kafka · Elasticsearch |
 | 服务治理（拆分后） | Nacos · Spring Cloud Gateway |
 | AI | AgentScope Java 2.0.x · MCP · RAG 知识库 · Skills |
+| 高可用 | Redis 路由 + Pub/Sub 跨实例推送 · 应用层限流 · 热消息缓存 · Prometheus 指标 |
 | 音视频 | WebRTC（1v1 P2P）→ SFU（群通话） |
 | 部署 | Docker Compose · GitHub Actions CI/CD |
 
@@ -201,6 +214,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M0 | 需求 / 架构 / 前端原型 / 后端骨架 |
 | M1 | 认证、好友、单聊、WebSocket、ACK、离线消息 |
 | M2 | ✅ 群聊、成员管理、通知中心（消息全文搜索待后续） |
+| M2.5 | ✅ WS 多实例路由、跨实例推送、限流、热缓存、指标、双实例验证 |
 | M3 | 朋友圈、红包（Lua + Kafka + 对账） |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
 | M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |

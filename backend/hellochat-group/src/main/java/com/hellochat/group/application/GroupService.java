@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
 import com.hellochat.group.api.dto.AddGroupMembersRequest;
 import com.hellochat.group.api.dto.CreateGroupRequest;
@@ -23,6 +24,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -39,19 +41,22 @@ public class GroupService {
     private final ContactService contactService;
     private final ConversationService conversationService;
     private final ApplicationEventPublisher eventPublisher;
+    private final RateLimitService rateLimitService;
 
     public GroupService(GroupMapper groupMapper,
                         GroupMemberMapper groupMemberMapper,
                         UserService userService,
                         ContactService contactService,
                         ConversationService conversationService,
-                        ApplicationEventPublisher eventPublisher) {
+                        ApplicationEventPublisher eventPublisher,
+                        RateLimitService rateLimitService) {
         this.groupMapper = groupMapper;
         this.groupMemberMapper = groupMemberMapper;
         this.userService = userService;
         this.contactService = contactService;
         this.conversationService = conversationService;
         this.eventPublisher = eventPublisher;
+        this.rateLimitService = rateLimitService;
     }
 
     @Transactional
@@ -77,6 +82,7 @@ public class GroupService {
                 throw new BizException(ErrorCode.FORBIDDEN, "只能邀请好友加入群聊");
             }
         }
+        rateLimitService.check("rl:group_create:" + ownerId, 20, Duration.ofHours(1));
 
         Conversation conversation = conversationService.createGroupConversation(ownerId, name, invited);
         Group group = new Group();
@@ -165,6 +171,7 @@ public class GroupService {
         if (toAdd.isEmpty()) {
             return detail(group, operatorId);
         }
+        rateLimitService.check("rl:group_invite:" + operatorId, 30, Duration.ofHours(1));
         for (Long memberId : toAdd) {
             userService.findById(memberId);
             if (!contactService.isFriend(operatorId, memberId)) {

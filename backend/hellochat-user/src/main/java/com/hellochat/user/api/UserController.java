@@ -3,6 +3,7 @@ package com.hellochat.user.api;
 import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.user.api.dto.UpdateProfileRequest;
 import com.hellochat.user.api.dto.UserProfileResponse;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Duration;
 import java.util.List;
 
 @RestController
@@ -23,9 +25,11 @@ import java.util.List;
 public class UserController {
 
     private final UserService userService;
+    private final RateLimitService rateLimitService;
 
-    public UserController(UserService userService) {
+    public UserController(UserService userService, RateLimitService rateLimitService) {
         this.userService = userService;
+        this.rateLimitService = rateLimitService;
     }
 
     @GetMapping("/me")
@@ -38,6 +42,7 @@ public class UserController {
             @AuthenticationPrincipal UserPrincipal principal,
             @RequestParam("keyword") String keyword) {
         Long selfId = requireId(principal);
+        rateLimitService.check("rl:search:" + selfId, 60, Duration.ofMinutes(1));
         List<UserProfileResponse> users = userService.search(keyword).stream()
                 .filter(user -> !user.getId().equals(selfId))
                 .map(UserProfileResponse::from)

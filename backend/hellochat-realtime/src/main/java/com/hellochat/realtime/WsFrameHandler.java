@@ -159,19 +159,6 @@ public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFra
         ack.put("status", "PERSISTED");
         ack.put("createdAt", message.createdAt());
         send(ctx.channel(), ack);
-
-        Map<String, Object> push = frame("PUSH");
-        push.put("serverMsgId", message.id());
-        push.put("conversationId", message.conversationId());
-        push.put("seq", message.seq());
-        push.put("senderId", message.senderId());
-        push.put("contentType", message.type());
-        push.put("content", message.content());
-        push.put("clientMsgId", message.clientMsgId());
-        push.put("createdAt", message.createdAt());
-
-        List<Long> members = messageService.memberIds(conversationId);
-        registry.pushToUsers(members, json(push), ctx.channel());
     }
 
     private void handleDelivered(ChannelHandlerContext ctx, Long userId, JsonNode node) {

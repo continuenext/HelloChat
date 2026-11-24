@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.api.dto.BlacklistResponse;
 import com.hellochat.contact.api.dto.FriendRequestResponse;
 import com.hellochat.contact.api.dto.FriendResponse;
@@ -20,6 +21,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -31,17 +33,20 @@ public class ContactService {
     private final BlacklistMapper blacklistMapper;
     private final UserService userService;
     private final ApplicationEventPublisher eventPublisher;
+    private final RateLimitService rateLimitService;
 
     public ContactService(FriendRequestMapper friendRequestMapper,
                           FriendMapper friendMapper,
                           BlacklistMapper blacklistMapper,
                           UserService userService,
-                          ApplicationEventPublisher eventPublisher) {
+                          ApplicationEventPublisher eventPublisher,
+                          RateLimitService rateLimitService) {
         this.friendRequestMapper = friendRequestMapper;
         this.friendMapper = friendMapper;
         this.blacklistMapper = blacklistMapper;
         this.userService = userService;
         this.eventPublisher = eventPublisher;
+        this.rateLimitService = rateLimitService;
     }
 
     @Transactional
@@ -65,6 +70,7 @@ public class ContactService {
         if (pending > 0) {
             throw new BizException(ErrorCode.CONFLICT, "已有待处理的好友申请");
         }
+        rateLimitService.check("rl:friend_request:" + fromUserId, 20, Duration.ofHours(1));
 
         FriendRequest request = new FriendRequest();
         request.setFromUserId(fromUserId);

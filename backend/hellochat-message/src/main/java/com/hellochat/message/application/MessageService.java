@@ -2,7 +2,9 @@ package com.hellochat.message.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.event.MessageSentEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MessageResponse;
@@ -11,13 +13,18 @@ import com.hellochat.message.api.dto.SyncResponse;
 import com.hellochat.message.domain.Conversation;
 import com.hellochat.message.domain.ConversationMember;
 import com.hellochat.message.domain.Message;
+import com.hellochat.message.infrastructure.cache.HotMessageCache;
 import com.hellochat.message.infrastructure.mapper.ConversationMapper;
 import com.hellochat.message.infrastructure.mapper.ConversationMemberMapper;
 import com.hellochat.message.infrastructure.mapper.MessageMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,15 +37,30 @@ public class MessageService {
     private final ConversationMapper conversationMapper;
     private final ConversationMemberMapper memberMapper;
     private final ContactService contactService;
+    private final HotMessageCache hotMessageCache;
+    private final RateLimitService rateLimitService;
+    private final ApplicationEventPublisher eventPublisher;
+    private final MeterRegistry meterRegistry;
+    private final int messageRateLimitPerSecond;
 
     public MessageService(MessageMapper messageMapper,
                           ConversationMapper conversationMapper,
                           ConversationMemberMapper memberMapper,
-                          ContactService contactService) {
+                          ContactService contactService,
+                          HotMessageCache hotMessageCache,
+                          RateLimitService rateLimitService,
+                          ApplicationEventPublisher eventPublisher,
+                          MeterRegistry meterRegistry,
+                          @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond) {
         this.messageMapper = messageMapper;
         this.conversationMapper = conversationMapper;
         this.memberMapper = memberMapper;
         this.contactService = contactService;
+        this.hotMessageCache = hotMessageCache;
+        this.rateLimitService = rateLimitService;
+        this.eventPublisher = eventPublisher;
+        this.meterRegistry = meterRegistry;
+        this.messageRateLimitPerSecond = messageRateLimitPerSecond;
     }
 
     @Transactional
@@ -50,6 +72,7 @@ public class MessageService {
 
         Conversation conversation = requireConversation(conversationId);
         requireMember(conversationId, userId);
+        rateLimitService.check("rl:msg:" + userId, messageRateLimitPerSecond, Duration.ofSeconds(1));
         checkSingleConversationPermission(conversation, userId);
 
         Message existing = messageMapper.selectOne(
@@ -84,6 +107,20 @@ public class MessageService {
             }
             throw new BizException(ErrorCode.CONFLICT, "消息重复发送");
         }
+
+        List<Long> memberIds = memberIds(conversationId);
+        eventPublisher.publishEvent(new MessageSentEvent(
+                conversationId,
+                memberIds,
+                message.getId(),
+                userId,
+                message.getSeq(),
+                message.getType(),
+                message.getContent(),
+                message.getClientMsgId(),
+                message.getCreatedAt().toString()
+        ));
+        meterRegistry.counter("hellochat.message.sent", "type", type).increment();
         return MessageResponse.from(message);
     }
 
@@ -92,9 +129,18 @@ public class MessageService {
         requireMember(conversationId, userId);
 
         int size = Math.max(1, Math.min(limit, 50));
+        boolean latestPage = beforeSeq == null || beforeSeq <= 0;
+        if (latestPage) {
+            List<MessageResponse> cached = hotMessageCache.latest(conversationId, size);
+            if (!cached.isEmpty()) {
+                Long nextBeforeSeq = cached.size() == size ? cached.get(0).seq() : null;
+                return new HistoryResponse(cached, nextBeforeSeq);
+            }
+        }
+
         LambdaQueryWrapper<Message> wrapper = new LambdaQueryWrapper<Message>()
                 .eq(Message::getConversationId, conversationId);
-        if (beforeSeq != null && beforeSeq > 0) {
+        if (!latestPage) {
             wrapper.lt(Message::getSeq, beforeSeq);
         }
         wrapper.orderByDesc(Message::getSeq).last("LIMIT " + size);
@@ -103,10 +149,13 @@ public class MessageService {
         List<Message> ascending = new ArrayList<>(descending);
         Collections.reverse(ascending);
         Long nextBeforeSeq = ascending.size() == size ? ascending.get(0).getSeq() : null;
-        return new HistoryResponse(
-                ascending.stream().map(MessageResponse::from).toList(),
-                nextBeforeSeq
-        );
+        List<MessageResponse> responses = ascending.stream()
+                .map(MessageResponse::from)
+                .toList();
+        if (latestPage) {
+            hotMessageCache.cacheAll(conversationId, responses);
+        }
+        return new HistoryResponse(responses, nextBeforeSeq);
     }
 
     @Transactional

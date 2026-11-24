@@ -49,15 +49,20 @@ app:
     access-ttl-seconds: 900
     refresh-ttl-seconds: 604800
     issuer: hellochat
+  rate-limit:
+    # 单用户每秒最多发送消息数；压测时可临时调高
+    message-per-second: ${RATE_LIMIT_MSG_PER_SECOND:20}
   realtime:
     host: ${REALTIME_HOST:127.0.0.1}
     port: ${REALTIME_PORT:8081}
+    # 多实例部署时用于 Redis 路由；留空则自动生成
+    instance-id: ${REALTIME_INSTANCE_ID:}
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus,metrics
   endpoint:
     health:
       show-details: never
