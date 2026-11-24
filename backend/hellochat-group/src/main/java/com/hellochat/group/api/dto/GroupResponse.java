@@ -7,6 +7,8 @@ public record GroupResponse(
         String avatarUrl,
         Long ownerId,
         String notice,
+        String joinMode,
+        boolean muteAll,
         long memberCount,
         String myRole,
         String createdAt

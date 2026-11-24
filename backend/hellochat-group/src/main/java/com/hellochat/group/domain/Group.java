@@ -16,6 +16,8 @@ public class Group {
     private String avatarUrl;
     private Long ownerId;
     private String notice;
+    private String joinMode;
+    private Integer muteAll;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -65,6 +67,22 @@ public class Group {
 
     public void setNotice(String notice) {
         this.notice = notice;
+    }
+
+    public String getJoinMode() {
+        return joinMode;
+    }
+
+    public void setJoinMode(String joinMode) {
+        this.joinMode = joinMode;
+    }
+
+    public Integer getMuteAll() {
+        return muteAll;
+    }
+
+    public void setMuteAll(Integer muteAll) {
+        this.muteAll = muteAll;
     }
 
     public LocalDateTime getCreatedAt() {

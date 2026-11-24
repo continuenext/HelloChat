@@ -162,7 +162,8 @@ public class MessageService {
                                          Long quoteMessageId, List<Long> mentionedUserIds,
                                          Map<String, Object> forwardedFrom) {
         Conversation conversation = requireConversation(conversationId);
-        requireMember(conversationId, userId);
+        ConversationMember member = requireMember(conversationId, userId);
+        checkMute(conversation, member);
         checkSingleConversationPermission(conversation, userId);
 
         Message existing = messageMapper.selectOne(
@@ -550,6 +551,22 @@ public class MessageService {
             return null;
         }
         return message;
+    }
+
+    private void checkMute(Conversation conversation, ConversationMember member) {
+        if (!Conversation.TYPE_GROUP.equals(conversation.getType())) {
+            return;
+        }
+        String role = member.getRole() == null ? ConversationMember.ROLE_MEMBER : member.getRole();
+        if (ConversationMember.ROLE_OWNER.equals(role) || ConversationMember.ROLE_ADMIN.equals(role)) {
+            return;
+        }
+        if (conversation.getMuteAll() != null && conversation.getMuteAll() == 1) {
+            throw new BizException(ErrorCode.FORBIDDEN, "群主已开启全员禁言");
+        }
+        if (member.getMuteUntil() != null && member.getMuteUntil().isAfter(LocalDateTime.now())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "你已被禁言，暂时不能发言");
+        }
     }
 
     private void checkSingleConversationPermission(Conversation conversation, Long userId) {

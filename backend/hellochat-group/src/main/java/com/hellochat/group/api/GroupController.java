@@ -5,9 +5,16 @@ import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.group.api.dto.AddGroupMembersRequest;
+import com.hellochat.group.api.dto.CreateGroupInviteRequest;
 import com.hellochat.group.api.dto.CreateGroupRequest;
 import com.hellochat.group.api.dto.GroupDetailResponse;
+import com.hellochat.group.api.dto.GroupInvitePreviewResponse;
+import com.hellochat.group.api.dto.GroupInviteResponse;
+import com.hellochat.group.api.dto.GroupJoinRequestResponse;
+import com.hellochat.group.api.dto.GroupJoinResult;
 import com.hellochat.group.api.dto.GroupResponse;
+import com.hellochat.group.api.dto.JoinGroupRequest;
+import com.hellochat.group.api.dto.MuteMemberRequest;
 import com.hellochat.group.api.dto.SetRoleRequest;
 import com.hellochat.group.api.dto.UpdateGroupRequest;
 import com.hellochat.group.application.GroupService;
@@ -63,6 +70,79 @@ public class GroupController {
                                                    @PathVariable("id") Long groupId,
                                                    @Valid @RequestBody UpdateGroupRequest request) {
         return ApiResponse.ok(groupService.update(groupId, requireId(principal), request));
+    }
+
+    @PostMapping("/{id}/invites")
+    public ApiResponse<GroupInviteResponse> createInvite(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @Valid @RequestBody(required = false) CreateGroupInviteRequest request) {
+        return ApiResponse.ok(groupService.createInvite(groupId, requireId(principal),
+                request == null ? new CreateGroupInviteRequest(168, 100) : request));
+    }
+
+    @GetMapping("/invites/{code}")
+    public ApiResponse<GroupInvitePreviewResponse> previewInvite(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("code") String code) {
+        return ApiResponse.ok(groupService.previewInvite(code, requireId(principal)));
+    }
+
+    @PostMapping("/invites/{code}/join")
+    public ApiResponse<GroupJoinResult> joinByInvite(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("code") String code,
+            @Valid @RequestBody(required = false) JoinGroupRequest request) {
+        return ApiResponse.ok(groupService.joinByInvite(code, requireId(principal), request));
+    }
+
+    @PostMapping("/{id}/join-requests")
+    public ApiResponse<GroupJoinResult> requestJoin(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @Valid @RequestBody(required = false) JoinGroupRequest request) {
+        return ApiResponse.ok(groupService.requestJoin(groupId, requireId(principal), request));
+    }
+
+    @GetMapping("/{id}/join-requests")
+    public ApiResponse<List<GroupJoinRequestResponse>> listJoinRequests(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId) {
+        return ApiResponse.ok(groupService.listJoinRequests(groupId, requireId(principal)));
+    }
+
+    @PostMapping("/{id}/join-requests/{requestId}/approve")
+    public ApiResponse<GroupJoinResult> approveJoin(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @PathVariable("requestId") Long requestId) {
+        return ApiResponse.ok(groupService.approveJoin(groupId, requestId, requireId(principal)));
+    }
+
+    @PostMapping("/{id}/join-requests/{requestId}/reject")
+    public ApiResponse<GroupJoinResult> rejectJoin(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @PathVariable("requestId") Long requestId) {
+        return ApiResponse.ok(groupService.rejectJoin(groupId, requestId, requireId(principal)));
+    }
+
+    @PostMapping("/{id}/members/{userId}/mute")
+    public ApiResponse<GroupDetailResponse> muteMember(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @PathVariable("userId") Long userId,
+            @Valid @RequestBody MuteMemberRequest request) {
+        return ApiResponse.ok(groupService.muteMember(
+                groupId, requireId(principal), userId, request.durationSeconds()));
+    }
+
+    @DeleteMapping("/{id}/members/{userId}/mute")
+    public ApiResponse<GroupDetailResponse> unmuteMember(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @PathVariable("userId") Long userId) {
+        return ApiResponse.ok(groupService.unmuteMember(groupId, requireId(principal), userId));
     }
 
     @PostMapping("/{id}/members")

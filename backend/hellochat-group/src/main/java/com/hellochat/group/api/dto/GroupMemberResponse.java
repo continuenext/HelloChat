@@ -6,6 +6,7 @@ public record GroupMemberResponse(
         String nickname,
         String avatarUrl,
         String role,
+        String muteUntil,
         String joinedAt
 ) {
 }

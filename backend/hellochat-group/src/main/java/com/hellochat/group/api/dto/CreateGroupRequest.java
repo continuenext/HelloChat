@@ -12,6 +12,9 @@ public record CreateGroupRequest(
         String name,
 
         @NotEmpty(message = "至少邀请一位成员")
-        List<Long> memberIds
+        List<Long> memberIds,
+
+        @Size(max = 16, message = "joinMode 不合法")
+        String joinMode
 ) {
 }

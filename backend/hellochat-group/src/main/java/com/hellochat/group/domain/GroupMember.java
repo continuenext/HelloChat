@@ -18,6 +18,7 @@ public class GroupMember {
     private Long groupId;
     private Long userId;
     private String role;
+    private LocalDateTime muteUntil;
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -50,6 +51,14 @@ public class GroupMember {
 
     public void setRole(String role) {
         this.role = role;
+    }
+
+    public LocalDateTime getMuteUntil() {
+        return muteUntil;
+    }
+
+    public void setMuteUntil(LocalDateTime muteUntil) {
+        this.muteUntil = muteUntil;
     }
 
     public LocalDateTime getCreatedAt() {

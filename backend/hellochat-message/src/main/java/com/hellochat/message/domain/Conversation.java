@@ -19,6 +19,7 @@ public class Conversation {
     private String name;
     private Long ownerId;
     private Long lastSeq;
+    private Integer muteAll;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -68,6 +69,14 @@ public class Conversation {
 
     public void setLastSeq(Long lastSeq) {
         this.lastSeq = lastSeq;
+    }
+
+    public Integer getMuteAll() {
+        return muteAll;
+    }
+
+    public void setMuteAll(Integer muteAll) {
+        this.muteAll = muteAll;
     }
 
     public LocalDateTime getCreatedAt() {

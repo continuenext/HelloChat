@@ -398,6 +398,17 @@ html[data-theme="dark"] .login-card {
 }
 .composer-quote-cancel:hover { color: var(--text); }
 .mention-tool { font-weight: 700; color: var(--primary); }
+.composer-box.muted { opacity: .72; }
+.composer-box.muted textarea { cursor: not-allowed; }
+.member-actions { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+.invite-qr { display: flex; justify-content: center; margin: 8px 0 14px; }
+.invite-qr img {
+  width: 220px; height: 220px; border-radius: 14px; background: #fff;
+  padding: 8px; border: 1px solid var(--line);
+}
+.invite-meta { text-align: center; color: var(--muted); font-size: 11px; margin: 8px 0; }
+.invite-preview { text-align: center; padding: 8px 0 4px; }
+.invite-preview .avatar { margin: 0 auto 8px; }
 .message-preview {
   margin: 10px 0; padding: 10px 12px; border-radius: 10px;
   background: var(--panel-2); color: var(--muted); font-size: 12px; line-height: 1.5;

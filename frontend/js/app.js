@@ -207,6 +207,7 @@
   let wsEverConnected = false;
   let momentsLoaded = false;
   let momentsLoadError = '';
+  let pendingInviteCode = '';
   let momentsCursor = null;
   let lastActivityAt = Date.now();
   let lastActivityWriteAt = 0;
@@ -458,6 +459,7 @@
         name,
         username: member.username || '',
         role: member.role || 'MEMBER',
+        muteUntil: member.muteUntil || null,
         emoji: firstChar(name),
         color: colorFor(member.userId),
         signature: ''
@@ -704,6 +706,9 @@
     chat.myRole = detail.myRole;
     chat.notice = detail.notice || '';
     chat.ownerId = detail.ownerId == null ? '' : String(detail.ownerId);
+    chat.joinMode = detail.joinMode || 'FREE';
+    chat.muteAll = Boolean(detail.muteAll);
+    chat.myMuteUntil = detail.myMuteUntil || null;
     chat.members = mapGroupMembers(detail.members);
   }
 
@@ -716,6 +721,7 @@
         refreshMessages();
         renderDetail();
         renderListContent();
+        syncComposerMuteState(chat);
       }
     } catch (e) {
       handleLoadError(e);
@@ -790,10 +796,22 @@
         .then(() => { if (view === 'contacts') render(); else renderListContent(); })
         .catch(() => {});
     }
-    if (frame.notifyType === 'GROUP_INVITE' || frame.notifyType === 'GROUP_REMOVED') {
+    if (frame.notifyType === 'GROUP_INVITE' || frame.notifyType === 'GROUP_REMOVED'
+        || frame.notifyType === 'GROUP_JOIN_APPROVED' || frame.notifyType === 'GROUP_JOINED') {
       Promise.all([refreshContacts(), refreshConversations()])
         .then(() => softRender())
         .catch(() => {});
+    }
+    if (frame.notifyType === 'GROUP_JOIN_REQUEST') {
+      const chat = activeChat();
+      if (chat && chat.type === 'group' && String(chat.groupId) === String(frame.payload)) {
+        loadGroupDetail(chat);
+      }
+    }
+    if (frame.notifyType === 'GROUP_MUTE_ALL' || frame.notifyType === 'GROUP_MEMBER_MUTED'
+        || frame.notifyType === 'GROUP_MEMBER_UNMUTED') {
+      const chat = activeChat();
+      if (chat && chat.type === 'group') loadGroupDetail(chat);
     }
   }
 
@@ -1105,6 +1123,7 @@
     saveLocal();
     rebuildChats();
     render();
+    handlePendingInvite().catch(() => {});
     refreshWallet().catch(() => {});
     connectWs();
     refreshNotificationCount().catch(() => {});
@@ -1396,11 +1415,39 @@
       '<button type="button" class="composer-quote-cancel" data-action="cancel-quote">×</button></div>';
   }
 
+  function groupMuteState(chat) {
+    if (!chat || chat.type !== 'group') return { muted: false, text: '' };
+    const role = chat.myRole || 'MEMBER';
+    if (role === 'OWNER' || role === 'ADMIN') return { muted: false, text: '' };
+    if (chat.muteAll) return { muted: true, text: '全员禁言中，暂不能发言' };
+    if (chat.myMuteUntil && Date.parse(chat.myMuteUntil) > Date.now()) {
+      return { muted: true, text: '你已被禁言至 ' + formatListTime(chat.myMuteUntil) };
+    }
+    return { muted: false, text: '' };
+  }
+
+  function syncComposerMuteState(chat) {
+    if (!chat || !isActiveChat(chat.id)) return;
+    const mute = groupMuteState(chat);
+    const input = $('#msgInput');
+    if (input) {
+      input.disabled = mute.muted;
+      input.placeholder = mute.muted ? '当前不能发言' : '发消息给 ' + chat.name + '…';
+    }
+    const send = $('.composer-box .send-btn');
+    if (send) send.disabled = mute.muted;
+    const box = $('.composer-box');
+    if (box) box.classList.toggle('muted', mute.muted);
+    const hint = $('.composer-hint');
+    if (hint) hint.textContent = mute.muted ? mute.text : 'Enter 发送 · Shift+Enter 换行';
+  }
+
   function chatViewHtml() {
     const chat = activeChat();
     if (!chat) {
       return '<div class="empty"><div class="empty-icon">💬</div>暂无会话</div>';
     }
+    const mute = groupMuteState(chat);
     const mentionTool = chat.type === 'group'
       ? '<button class="tool-btn mention-tool" data-action="open-mention" title="提醒群成员">@</button>'
       : '';
@@ -1425,12 +1472,15 @@
           '<button class="tool-btn" data-action="send-file" title="发送文件"><svg><use href="#i-file"/></svg></button>' +
           '<button class="tool-btn" data-action="open-redpacket" title="发红包" style="font-size:19px">🧧</button>' +
           mentionTool +
-          '<span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>' +
+          '<span class="composer-hint">' + (mute.muted ? esc(mute.text) : 'Enter 发送 · Shift+Enter 换行') + '</span>' +
         '</div>' +
         composerQuoteHtml(chat) +
-        '<div class="composer-box">' +
-          '<textarea id="msgInput" rows="1" placeholder="发消息给 ' + esc(chat.name) + '…"></textarea>' +
-          '<button class="send-btn" data-action="send" title="发送"><svg><use href="#i-send"/></svg></button>' +
+        '<div class="composer-box' + (mute.muted ? ' muted' : '') + '">' +
+          '<textarea id="msgInput" rows="1" placeholder="' +
+            (mute.muted ? '当前不能发言' : '发消息给 ' + esc(chat.name) + '…') + '"' +
+            (mute.muted ? ' disabled' : '') + '></textarea>' +
+          '<button class="send-btn" data-action="send" title="发送"' +
+            (mute.muted ? ' disabled' : '') + '><svg><use href="#i-send"/></svg></button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1816,7 +1866,7 @@
       panel.innerHTML =
         '<div class="detail-head"><span>AI 助手</span>' + closeButton + '</div>' +
         '<div class="detail-profile">' + avatarHtml(chat, 'lg') +
-          '<div class="detail-name">HelloChat AI</div><div class="detail-id">Local Demo · AgentScope Java 规划中</div>' +
+          '<div class="detail-name">HelloChat AI</div><div class="detail-id">Spring AI · LangChain4j RAG · 本地 MCP</div>' +
           '<span class="tag">● 在线</span></div>' +
         '<div class="detail-card"><h4>能力矩阵</h4><div class="cap-list">' +
           '<div class="cap-item"><span class="cap-dot"></span>MCP 工具调用</div>' +
@@ -1824,7 +1874,7 @@
           '<div class="cap-item"><span class="cap-dot"></span>Skills（消息总结 / 代码评审 / 会议纪要）</div>' +
           '<div class="cap-item"><span class="cap-dot"></span>会话记忆</div>' +
         '</div></div>' +
-        '<div class="detail-card"><h4>说明</h4><p>当前为内置演示回复；M5 接入 AgentScope Java 2.0.x、MCP 与大模型流式输出。</p></div>';
+        '<div class="detail-card"><h4>说明</h4><p>真实 DeepSeek 模型、SSE 流式输出、pgvector 知识库引用和本地 MCP 工具已接入。</p></div>';
       return;
     }
 
@@ -1832,8 +1882,11 @@
       const members = chat.members || [];
       const myRole = chat.myRole || 'MEMBER';
       const canManage = myRole === 'OWNER' || myRole === 'ADMIN';
+      const muteAll = Boolean(chat.muteAll);
+      const joinMode = chat.joinMode || 'FREE';
       const memberRows = members.map((member) => {
         const isSelf = String(member.id) === String(state.me.id);
+        const memberMuted = member.muteUntil && Date.parse(member.muteUntil) > Date.now();
         let actions = '';
         if (canManage && !isSelf && member.role !== 'OWNER') {
           if (myRole === 'OWNER') {
@@ -1841,13 +1894,19 @@
               '" data-role="' + (member.role === 'ADMIN' ? 'MEMBER' : 'ADMIN') + '">' +
               (member.role === 'ADMIN' ? '取消管理员' : '设为管理员') + '</button>';
           }
+          if (member.role === 'MEMBER') {
+            actions += memberMuted
+              ? '<button class="btn-soft" data-action="group-unmute-member" data-user-id="' + member.id + '">解除禁言</button>'
+              : '<button class="btn-soft" data-action="group-mute-member" data-user-id="' + member.id + '">禁言</button>';
+          }
           actions += '<button class="btn-soft danger" data-action="group-kick" data-user-id="' + member.id + '">移除</button>';
         }
         return '<div class="blacklist-row"><div class="blacklist-left">' + avatarHtml(member, 'sm') +
           '<span>' + esc(member.name) + '</span>' +
           '<span class="tag ' + (member.role === 'OWNER' ? '' : 'gray') + '">' + groupRoleName(member.role) + '</span>' +
+          (memberMuted ? '<span class="tag red">已禁言</span>' : '') +
           (isSelf ? '<span class="tag">我</span>' : '') + '</div>' +
-          '<div style="display:flex;gap:6px">' + actions + '</div></div>';
+          '<div class="member-actions">' + actions + '</div></div>';
       }).join('');
 
       panel.innerHTML =
@@ -1855,9 +1914,27 @@
         '<div class="detail-profile">' + avatarHtml({ emoji: '👥', color: chat.color }, 'lg') +
           '<div class="detail-name">' + esc(chat.name) + '</div>' +
           '<div class="detail-id">' + (chat.memberCount || members.length) + ' 位成员</div>' +
-          '<span class="tag">' + groupRoleName(myRole) + '</span></div>' +
+          '<span class="tag">' + groupRoleName(myRole) + '</span>' +
+          (muteAll ? '<span class="tag red">全员禁言</span>' : '') + '</div>' +
         '<div class="detail-card"><h4>群公告</h4><p>' + esc(chat.notice || '暂无群公告') + '</p></div>' +
         (canManage ? '<button class="btn-soft" data-action="group-edit-notice">编辑群公告</button>' : '') +
+        '<div class="detail-card"><h4>群设置</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">入群审批</div>' +
+            '<div class="setting-sub">' + (joinMode === 'APPROVAL' ? '申请后需管理员通过' : '通过邀请链接可直接加入') + '</div></div>' +
+            (canManage ? '<button class="btn-soft" data-action="group-toggle-join-mode">' +
+              (joinMode === 'APPROVAL' ? '关闭审批' : '开启审批') + '</button>' : '<span class="tag">' +
+              (joinMode === 'APPROVAL' ? '需审批' : '自由加入') + '</span>') + '</div>' +
+          '<div class="setting-row"><div><div class="setting-label">全员禁言</div>' +
+            '<div class="setting-sub">群主和管理员不受影响</div></div>' +
+            (canManage ? '<button class="btn-soft' + (muteAll ? ' danger' : '') + '" data-action="group-toggle-mute-all">' +
+              (muteAll ? '关闭禁言' : '开启禁言') + '</button>' : '<span class="tag ' + (muteAll ? 'red' : '') + '">' +
+              (muteAll ? '已开启' : '未开启') + '</span>') + '</div>' +
+        '</div>' +
+        (canManage
+          ? '<div class="detail-actions"><div class="row">' +
+              '<button class="btn-soft" data-action="group-invite">邀请链接 / 二维码</button>' +
+              '<button class="btn-soft" data-action="group-join-requests">入群申请</button></div></div>'
+          : '') +
         '<div class="detail-card"><h4>群成员</h4>' +
           (memberRows || '<div class="empty" style="padding:14px">加载中…</div>') + '</div>' +
         (canManage ? '<button class="btn-soft" data-action="group-add-members">邀请成员</button>' : '') +
@@ -2320,7 +2397,7 @@
     if (/你好|hi|hello/i.test(q)) {
       return '你好呀 👋 我是 HelloChat AI。你可以问我技术方案、让我检索知识库，或者体验一下 MCP 工具调用。';
     }
-    return '我理解你的问题了。作为演示版，我可以围绕 IM 架构、消息可靠性、红包并发、Agent（MCP / 知识库 / skills）展开回答。\n你也可以试试：「消息的冷热数据怎么分离？」\n\n（正式版将接入 AgentScope Java + 大模型流式输出）';
+    return '我理解你的问题了。我可以围绕 IM 架构、消息可靠性、红包并发、Agent（MCP / 知识库 / skills）展开回答。\n你也可以试试：「消息的冷热数据怎么分离？」';
   }
 
   function pickChatAttachment(kind) {
@@ -2697,6 +2774,9 @@
       '<h3>发起群聊</h3>' +
       '<form id="createGroupForm">' +
         '<div class="field"><label>群名称</label><input name="name" placeholder="给群聊起个名字" maxlength="64" required></div>' +
+        '<div class="field"><label>入群方式</label><select name="joinMode">' +
+          '<option value="FREE">自由加入（邀请链接可直接进群）</option>' +
+          '<option value="APPROVAL">需要管理员审批</option></select></div>' +
         '<div class="field"><label>选择成员</label><div class="check-list">' +
           friends.map((friend) =>
             '<label class="check-row"><input type="checkbox" name="member" value="' + friend.id + '">' +
@@ -2712,11 +2792,12 @@
     const data = new FormData(form);
     const name = String(data.get('name') || '').trim();
     const memberIds = data.getAll('member');
+    const joinMode = String(data.get('joinMode') || 'FREE');
     if (!name) { toast('请填写群名称'); return; }
     if (!memberIds.length) { toast('请至少选择一位成员'); return; }
     try {
       const detail = await window.HCApi.request('/groups', {
-        method: 'POST', body: { name, memberIds }
+        method: 'POST', body: { name, memberIds, joinMode }
       });
       groupCache.set(String(detail.conversationId), detail);
       closeModal();
@@ -2859,6 +2940,226 @@
       applyGroupDetailToChat(chat, detail);
       renderDetail();
       toast(role === 'ADMIN' ? '已设为管理员' : '已取消管理员');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function toggleGroupJoinMode() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const next = chat.joinMode === 'APPROVAL' ? 'FREE' : 'APPROVAL';
+    try {
+      const detail = await window.HCApi.request('/groups/' + chat.groupId, {
+        method: 'PATCH', body: { joinMode: next }
+      });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      toast(next === 'APPROVAL' ? '已开启入群审批' : '已关闭入群审批');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function toggleGroupMuteAll() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const next = !chat.muteAll;
+    try {
+      const detail = await window.HCApi.request('/groups/' + chat.groupId, {
+        method: 'PATCH', body: { muteAll: next }
+      });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      render();
+      toast(next ? '已开启全员禁言' : '已关闭全员禁言');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function openMuteMemberModal(userId) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const member = (chat.members || []).find((item) => String(item.id) === String(userId));
+    if (!member) return;
+    openModal('<h3>禁言 ' + esc(member.name) + '</h3>' +
+      '<div class="field"><label>禁言时长</label><select id="muteDuration">' +
+        '<option value="600">10 分钟</option><option value="3600" selected>1 小时</option>' +
+        '<option value="86400">1 天</option><option value="604800">7 天</option></select></div>' +
+      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button>' +
+        '<button class="btn-primary" data-action="group-mute-confirm" data-user-id="' + member.id +
+        '">确认禁言</button></div>');
+  }
+
+  async function muteGroupMember(userId, durationSeconds) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    try {
+      const detail = await window.HCApi.request(
+        '/groups/' + chat.groupId + '/members/' + userId + '/mute',
+        { method: 'POST', body: { durationSeconds: Number(durationSeconds) } });
+      applyGroupDetailToChat(chat, detail);
+      closeModal();
+      renderDetail();
+      toast('已禁言该成员');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function unmuteGroupMember(userId) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    try {
+      const detail = await window.HCApi.request(
+        '/groups/' + chat.groupId + '/members/' + userId + '/mute', { method: 'DELETE' });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      toast('已解除禁言');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openGroupInviteModal() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    try {
+      const invite = await window.HCApi.request('/groups/' + chat.groupId + '/invites', {
+        method: 'POST', body: { expireHours: 168, maxUses: 100 }
+      });
+      openModal('<h3>邀请加入「' + esc(chat.name) + '」</h3>' +
+        (invite.qrDataUrl
+          ? '<div class="invite-qr"><img src="' + invite.qrDataUrl + '" alt="群邀请二维码"></div>'
+          : '') +
+        '<div class="field"><label>邀请链接</label>' +
+          '<input id="groupInviteUrl" value="' + esc(invite.url) + '" readonly></div>' +
+        '<div class="invite-meta">有效期至 ' + esc(formatListTime(invite.expireAt)) +
+          ' · 最多 ' + esc(String(invite.maxUses || '不限')) + ' 人</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-soft" data-action="copy-invite" data-url="' + esc(invite.url) + '">复制链接</button>' +
+          '<button class="btn-primary" data-action="modal-close">关闭</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function copyInviteLink(url) {
+    const done = () => toast('邀请链接已复制');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done).catch(() => {
+        const input = $('#groupInviteUrl');
+        if (input) { input.select(); document.execCommand('copy'); done(); }
+      });
+    } else {
+      const input = $('#groupInviteUrl');
+      if (input) { input.select(); document.execCommand('copy'); done(); }
+    }
+  }
+
+  async function openJoinRequestsModal() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    try {
+      const requests = await window.HCApi.request('/groups/' + chat.groupId + '/join-requests');
+      const rows = (requests || []).length
+        ? requests.map((request) =>
+            '<div class="request-row">' +
+              '<div class="avatar sm" style="background:var(--panel-3);color:var(--text)">' +
+                esc(firstChar(request.nickname || request.username || '?')) + '</div>' +
+              '<div class="request-info"><div class="request-name">' +
+                esc(request.nickname || request.username || request.userId) + '</div>' +
+                '<div class="request-msg">' + esc(request.message || '申请加入群聊') + ' · ' +
+                esc(formatListTime(request.createdAt)) + '</div></div>' +
+              '<div class="request-actions">' +
+                '<button class="btn-soft" data-action="review-join-request" data-group="' + chat.groupId +
+                '" data-request="' + request.id + '" data-decision="reject">拒绝</button>' +
+                '<button class="btn-primary" data-action="review-join-request" data-group="' + chat.groupId +
+                '" data-request="' + request.id + '" data-decision="approve">同意</button>' +
+              '</div></div>').join('')
+        : '<div class="empty" style="padding:20px"><div class="empty-icon">📭</div>暂无待审批申请</div>';
+      openModal('<h3>入群申请</h3>' + rows +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function reviewJoinRequest(groupId, requestId, decision) {
+    try {
+      await window.HCApi.request('/groups/' + groupId + '/join-requests/' + requestId + '/' + decision,
+        { method: 'POST' });
+      const chat = currentGroupChat();
+      if (chat && String(chat.groupId) === String(groupId)) {
+        const detail = await window.HCApi.request('/groups/' + groupId);
+        applyGroupDetailToChat(chat, detail);
+        renderDetail();
+      }
+      await refreshConversations();
+      toast(decision === 'approve' ? '已通过申请' : '已拒绝申请');
+      await openJoinRequestsModal();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function captureInviteCode() {
+    try {
+      const code = new URLSearchParams(window.location.search).get('join');
+      if (code) pendingInviteCode = code.trim();
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearInviteQuery() {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('join');
+      window.history.replaceState({}, '', url.pathname + (url.search || '') + url.hash);
+    } catch (e) { /* ignore */ }
+    pendingInviteCode = '';
+  }
+
+  async function handlePendingInvite() {
+    if (!pendingInviteCode || !state.loggedIn) return;
+    const code = pendingInviteCode;
+    try {
+      const preview = await window.HCApi.request('/groups/invites/' + encodeURIComponent(code));
+      clearInviteQuery();
+      if (preview.member) {
+        await refreshConversations();
+        await openGroupByConversation(preview.conversationId);
+        return;
+      }
+      openModal('<h3>群聊邀请</h3>' +
+        '<div class="invite-preview">' +
+          '<div class="avatar lg" style="background:' + colorFor(preview.groupId) + '">👥</div>' +
+          '<div class="detail-name">' + esc(preview.name) + '</div>' +
+          '<div class="detail-id">' + esc(preview.ownerName || '') + ' · ' + preview.memberCount + ' 位成员</div>' +
+          '<div class="invite-meta">' + (preview.joinMode === 'APPROVAL' ? '需要管理员审批' : '可直接加入') + '</div>' +
+        '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">暂不加入</button>' +
+          '<button class="btn-primary" data-action="join-invite" data-code="' + esc(code) + '">' +
+          (preview.joinMode === 'APPROVAL' ? '申请加入' : '加入群聊') + '</button></div>');
+    } catch (e) {
+      clearInviteQuery();
+      toast(e.message || '邀请链接无效');
+    }
+  }
+
+  async function joinGroupByInvite(code) {
+    try {
+      const result = await window.HCApi.request(
+        '/groups/invites/' + encodeURIComponent(code) + '/join',
+        { method: 'POST', body: {} });
+      closeModal();
+      if (result.result === 'PENDING') {
+        toast('入群申请已提交，等待管理员审批');
+        return;
+      }
+      await Promise.all([refreshConversations(), refreshContacts()]);
+      await openGroupByConversation(result.conversationId);
+      toast('已加入群聊');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3501,6 +3802,38 @@
       case 'group-set-role':
         setGroupRole(element.dataset.userId, element.dataset.role);
         break;
+      case 'group-toggle-join-mode':
+        toggleGroupJoinMode();
+        break;
+      case 'group-toggle-mute-all':
+        toggleGroupMuteAll();
+        break;
+      case 'group-mute-member':
+        openMuteMemberModal(element.dataset.userId);
+        break;
+      case 'group-mute-confirm': {
+        const select = $('#muteDuration');
+        muteGroupMember(element.dataset.userId, select ? select.value : 3600);
+        break;
+      }
+      case 'group-unmute-member':
+        unmuteGroupMember(element.dataset.userId);
+        break;
+      case 'group-invite':
+        openGroupInviteModal();
+        break;
+      case 'copy-invite':
+        copyInviteLink(element.dataset.url);
+        break;
+      case 'group-join-requests':
+        openJoinRequestsModal();
+        break;
+      case 'review-join-request':
+        reviewJoinRequest(element.dataset.group, element.dataset.request, element.dataset.decision);
+        break;
+      case 'join-invite':
+        joinGroupByInvite(element.dataset.code);
+        break;
       case 'open-requests':
         openRequestsModal();
         break;
@@ -3769,6 +4102,7 @@
     }
   });
 
+  captureInviteCode();
   applyTheme();
   if (window.HCApi.hasSession()) {
     restoreSession();

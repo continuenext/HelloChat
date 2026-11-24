@@ -1,6 +1,7 @@
 package com.hellochat.message.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.contact.api.dto.UserSummary;
@@ -129,6 +130,35 @@ public class ConversationService {
     }
 
     @Transactional
+    public void setMemberRole(Long conversationId, Long userId, String role) {
+        ConversationMember member = memberOf(conversationId, userId);
+        member.setRole(role);
+        member.setUpdatedAt(LocalDateTime.now());
+        memberMapper.updateById(member);
+    }
+
+    @Transactional
+    public void setMemberMute(Long conversationId, Long userId, LocalDateTime muteUntil) {
+        memberOf(conversationId, userId);
+        memberMapper.update(null, new LambdaUpdateWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId)
+                .eq(ConversationMember::getUserId, userId)
+                .set(ConversationMember::getMuteUntil, muteUntil)
+                .set(ConversationMember::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    @Transactional
+    public void setMuteAll(Long conversationId, boolean muteAll) {
+        Conversation conversation = conversationMapper.selectById(conversationId);
+        if (conversation == null) {
+            return;
+        }
+        conversation.setMuteAll(muteAll ? 1 : 0);
+        conversation.setUpdatedAt(LocalDateTime.now());
+        conversationMapper.updateById(conversation);
+    }
+
+    @Transactional
     public void updateName(Long conversationId, String name) {
         Conversation conversation = conversationMapper.selectById(conversationId);
         if (conversation == null) {
@@ -175,6 +205,7 @@ public class ConversationService {
         member.setConversationId(conversationId);
         member.setUserId(userId);
         member.setLastReadSeq(0L);
+        member.setRole("MEMBER");
         member.setCreatedAt(LocalDateTime.now());
         member.setUpdatedAt(LocalDateTime.now());
         memberMapper.insert(member);

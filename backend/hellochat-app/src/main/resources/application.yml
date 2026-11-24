@@ -87,6 +87,9 @@ app:
   message:
     # 自己去撤回消息的时间窗口
     recall-window-seconds: ${MESSAGE_RECALL_WINDOW_SECONDS:120}
+  group:
+    # 群邀请链接前缀，生产改为正式 HTTPS 域名
+    invite-base-url: ${GROUP_INVITE_BASE_URL:http://117.72.45.170/hellochat/}
   outbox:
     enabled: ${OUTBOX_ENABLED:true}
     poll-interval-ms: 1000

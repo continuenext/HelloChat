@@ -9,11 +9,17 @@ import java.time.LocalDateTime;
 @TableName("hc_conversation_member")
 public class ConversationMember {
 
+    public static final String ROLE_OWNER = "OWNER";
+    public static final String ROLE_ADMIN = "ADMIN";
+    public static final String ROLE_MEMBER = "MEMBER";
+
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long conversationId;
     private Long userId;
     private Long lastReadSeq;
+    private String role;
+    private LocalDateTime muteUntil;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -47,6 +53,22 @@ public class ConversationMember {
 
     public void setLastReadSeq(Long lastReadSeq) {
         this.lastReadSeq = lastReadSeq;
+    }
+
+    public String getRole() {
+        return role;
+    }
+
+    public void setRole(String role) {
+        this.role = role;
+    }
+
+    public LocalDateTime getMuteUntil() {
+        return muteUntil;
+    }
+
+    public void setMuteUntil(LocalDateTime muteUntil) {
+        this.muteUntil = muteUntil;
     }
 
     public LocalDateTime getCreatedAt() {
