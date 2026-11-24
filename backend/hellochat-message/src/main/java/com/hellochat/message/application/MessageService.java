@@ -4,11 +4,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellochat.common.api.ErrorCode;
+import com.hellochat.common.event.MessageRecalledEvent;
 import com.hellochat.common.event.MessageSentEvent;
+import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
+import com.hellochat.message.api.dto.ForwardMessageRequest;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MessageResponse;
 import com.hellochat.message.api.dto.SendMessageRequest;
@@ -20,6 +23,8 @@ import com.hellochat.message.infrastructure.cache.HotMessageCache;
 import com.hellochat.message.infrastructure.mapper.ConversationMapper;
 import com.hellochat.message.infrastructure.mapper.ConversationMemberMapper;
 import com.hellochat.message.infrastructure.mapper.MessageMapper;
+import com.hellochat.user.application.UserService;
+import com.hellochat.user.domain.User;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -33,7 +38,11 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @Service
 public class MessageService {
@@ -48,7 +57,9 @@ public class MessageService {
     private final MeterRegistry meterRegistry;
     private final ObjectMapper objectMapper;
     private final ContentModerationService moderationService;
+    private final UserService userService;
     private final int messageRateLimitPerSecond;
+    private final int recallWindowSeconds;
 
     public MessageService(MessageMapper messageMapper,
                           ConversationMapper conversationMapper,
@@ -60,7 +71,9 @@ public class MessageService {
                           MeterRegistry meterRegistry,
                           ObjectMapper objectMapper,
                           ContentModerationService moderationService,
-                          @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond) {
+                          UserService userService,
+                          @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond,
+                          @Value("${app.message.recall-window-seconds:120}") int recallWindowSeconds) {
         this.messageMapper = messageMapper;
         this.conversationMapper = conversationMapper;
         this.memberMapper = memberMapper;
@@ -71,7 +84,9 @@ public class MessageService {
         this.meterRegistry = meterRegistry;
         this.objectMapper = objectMapper;
         this.moderationService = moderationService;
+        this.userService = userService;
         this.messageRateLimitPerSecond = messageRateLimitPerSecond;
+        this.recallWindowSeconds = recallWindowSeconds;
     }
 
     @Transactional
@@ -79,7 +94,8 @@ public class MessageService {
         String type = request.contentType().trim().toUpperCase();
         validateClientContent(userId, type, request.content());
         rateLimitService.check("rl:msg:" + userId, messageRateLimitPerSecond, Duration.ofSeconds(1));
-        return sendInternal(userId, conversationId, type, request.content(), request.clientMsgId());
+        return sendInternal(userId, conversationId, type, request.content(),
+                request.clientMsgId(), request.quoteMessageId(), request.mentions(), null);
     }
 
     private void validateClientContent(Long userId, String type, String content) {
@@ -138,11 +154,13 @@ public class MessageService {
     @Transactional
     public MessageResponse sendRedPacket(Long senderId, Long conversationId, Long packetId, String contentJson) {
         return sendInternal(senderId, conversationId, Message.TYPE_REDPACKET,
-                contentJson, "rp:" + packetId);
+                contentJson, "rp:" + packetId, null, null, null);
     }
 
     private MessageResponse sendInternal(Long userId, Long conversationId,
-                                         String type, String content, String clientMsgId) {
+                                         String type, String content, String clientMsgId,
+                                         Long quoteMessageId, List<Long> mentionedUserIds,
+                                         Map<String, Object> forwardedFrom) {
         Conversation conversation = requireConversation(conversationId);
         requireMember(conversationId, userId);
         checkSingleConversationPermission(conversation, userId);
@@ -155,6 +173,20 @@ public class MessageService {
             return MessageResponse.from(existing);
         }
 
+        Message quoted = null;
+        if (quoteMessageId != null) {
+            quoted = messageMapper.selectById(quoteMessageId);
+            if (quoted == null || !quoted.getConversationId().equals(conversationId)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "引用的消息不存在");
+            }
+            if (quoted.isRecalled()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "不能引用已撤回的消息");
+            }
+        }
+
+        List<Long> mentions = normalizeMentions(conversation, userId, mentionedUserIds);
+        String extra = buildExtra(quoted, mentions, forwardedFrom);
+
         conversationMapper.incrementLastSeq(conversationId);
         Conversation updated = conversationMapper.selectById(conversationId);
 
@@ -165,7 +197,9 @@ public class MessageService {
         message.setClientMsgId(clientMsgId);
         message.setType(type);
         message.setContent(content);
-        message.setStatus(0);
+        message.setExtra(extra);
+        message.setQuoteMessageId(quoteMessageId);
+        message.setStatus(Message.STATUS_NORMAL);
         message.setCreatedAt(LocalDateTime.now());
         try {
             messageMapper.insert(message);
@@ -189,11 +223,215 @@ public class MessageService {
                 message.getSeq(),
                 message.getType(),
                 message.getContent(),
+                message.getExtra(),
                 message.getClientMsgId(),
                 message.getCreatedAt().toString()
         ));
+        publishMentions(conversation, message, userId, mentions);
         meterRegistry.counter("hellochat.message.sent", "type", type).increment();
         return MessageResponse.from(message);
+    }
+
+    private List<Long> normalizeMentions(Conversation conversation, Long senderId,
+                                         List<Long> mentionedUserIds) {
+        if (mentionedUserIds == null || mentionedUserIds.isEmpty()) {
+            return List.of();
+        }
+        if (!Conversation.TYPE_GROUP.equals(conversation.getType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "只有群聊支持 @ 提醒");
+        }
+        Set<Long> unique = new LinkedHashSet<>();
+        for (Long userId : mentionedUserIds) {
+            if (userId == null || userId.equals(senderId)) {
+                continue;
+            }
+            if (!isMember(conversation.getId(), userId)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "@ 的用户不在群聊中");
+            }
+            unique.add(userId);
+        }
+        if (unique.size() > 20) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "一次最多 @ 20 人");
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private String buildExtra(Message quoted, List<Long> mentions,
+                              Map<String, Object> forwardedFrom) {
+        Map<String, Object> extra = new LinkedHashMap<>();
+        if (quoted != null) {
+            Map<String, Object> quote = new LinkedHashMap<>();
+            quote.put("messageId", String.valueOf(quoted.getId()));
+            quote.put("senderId", String.valueOf(quoted.getSenderId()));
+            quote.put("seq", quoted.getSeq());
+            quote.put("type", quoted.getType());
+            quote.put("snippet", messageSnippet(quoted));
+            extra.put("quote", quote);
+        }
+        if (!mentions.isEmpty()) {
+            extra.put("mentions", mentions.stream().map(String::valueOf).toList());
+        }
+        if (forwardedFrom != null) {
+            extra.put("forwardedFrom", forwardedFrom);
+        }
+        if (extra.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(extra);
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "消息扩展信息格式错误");
+        }
+    }
+
+    private String messageSnippet(Message message) {
+        if (Message.TYPE_TEXT.equals(message.getType())) {
+            String text = message.getContent() == null ? "" : message.getContent().trim().replaceAll("\\s+", " ");
+            return text.length() > 80 ? text.substring(0, 80) + "…" : text;
+        }
+        if (Message.TYPE_IMAGE.equals(message.getType())) {
+            return "[图片]";
+        }
+        if (Message.TYPE_FILE.equals(message.getType())) {
+            try {
+                String fileName = objectMapper.readTree(message.getContent()).path("fileName").asText("");
+                return fileName.isBlank() ? "[文件]" : "[文件] " + fileName;
+            } catch (Exception ignored) {
+                return "[文件]";
+            }
+        }
+        if (Message.TYPE_REDPACKET.equals(message.getType())) {
+            return "[红包]";
+        }
+        return "[" + message.getType() + "]";
+    }
+
+    private void publishMentions(Conversation conversation, Message message,
+                                 Long senderId, List<Long> mentions) {
+        if (mentions.isEmpty()) {
+            return;
+        }
+        String senderName = displayName(senderId);
+        String conversationName = conversation.getName() == null || conversation.getName().isBlank()
+                ? "群聊" : conversation.getName();
+        String payload;
+        try {
+            payload = objectMapper.writeValueAsString(Map.of(
+                    "conversationId", String.valueOf(conversation.getId()),
+                    "messageId", String.valueOf(message.getId()),
+                    "seq", message.getSeq()));
+        } catch (Exception ex) {
+            payload = String.valueOf(conversation.getId());
+        }
+        for (Long mention : mentions) {
+            eventPublisher.publishEvent(new NotificationEvent(
+                    mention,
+                    NotificationEvent.GROUP_MENTION,
+                    "有人@你",
+                    senderName + " 在「" + conversationName + "」@了你",
+                    payload));
+        }
+    }
+
+    private String displayName(Long userId) {
+        User user = userService.findByIdOrNull(userId);
+        if (user == null) {
+            return "用户";
+        }
+        return user.getNickname() == null || user.getNickname().isBlank()
+                ? user.getUsername() : user.getNickname();
+    }
+
+    /**
+     * 撤回自己在时间窗口内发送的消息；不删除原始记录，但对外 DTO 会遮蔽内容。
+     */
+    @Transactional
+    public MessageResponse recall(Long userId, Long conversationId, Long messageId) {
+        Conversation conversation = requireConversation(conversationId);
+        requireMember(conversationId, userId);
+        Message message = getMessage(conversationId, messageId);
+        if (message == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        if (!message.getSenderId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只能撤回自己发送的消息");
+        }
+        if (message.isRecalled()) {
+            return MessageResponse.from(message);
+        }
+        if (Message.TYPE_REDPACKET.equals(message.getType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "红包消息不能撤回");
+        }
+        LocalDateTime createdAt = message.getCreatedAt();
+        if (createdAt != null
+                && createdAt.plusSeconds(Math.max(1, recallWindowSeconds)).isBefore(LocalDateTime.now())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "已超过可撤回时间");
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        message.setStatus(Message.STATUS_RECALLED);
+        message.setRecalledAt(now);
+        message.setRecalledBy(userId);
+        messageMapper.updateById(message);
+
+        List<Long> memberIds = memberIds(conversationId);
+        eventPublisher.publishEvent(new MessageRecalledEvent(
+                conversationId,
+                memberIds,
+                message.getId(),
+                message.getSeq() == null ? 0L : message.getSeq(),
+                userId,
+                now.toString()));
+        meterRegistry.counter("hellochat.message.recalled").increment();
+        return MessageResponse.from(message);
+    }
+
+    /**
+     * 转发消息到多个会话；附件只复用数据库中已存在的消息内容，不重新校验上传者。
+     */
+    @Transactional
+    public List<MessageResponse> forward(Long userId, Long sourceConversationId,
+                                         Long messageId, ForwardMessageRequest request) {
+        requireConversation(sourceConversationId);
+        requireMember(sourceConversationId, userId);
+        Message source = getMessage(sourceConversationId, messageId);
+        if (source == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        if (source.isRecalled()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不能转发已撤回的消息");
+        }
+        if (Message.TYPE_REDPACKET.equals(source.getType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "红包消息不能转发");
+        }
+
+        Map<String, Object> forwardedFrom = new LinkedHashMap<>();
+        forwardedFrom.put("messageId", String.valueOf(source.getId()));
+        forwardedFrom.put("conversationId", String.valueOf(sourceConversationId));
+        forwardedFrom.put("senderId", String.valueOf(source.getSenderId()));
+
+        List<Long> targets = request.targetConversationIds().stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (targets.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "至少选择一个目标会话");
+        }
+        List<MessageResponse> responses = new ArrayList<>();
+        for (Long target : targets) {
+            String clientMsgId = "fwd:" + request.requestId() + ":" + target;
+            responses.add(sendInternal(
+                    userId,
+                    target,
+                    source.getType(),
+                    source.getContent(),
+                    clientMsgId,
+                    null,
+                    null,
+                    forwardedFrom));
+        }
+        return responses;
     }
 
     public HistoryResponse history(Long userId, Long conversationId, Long beforeSeq, int limit) {

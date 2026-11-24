@@ -40,6 +40,7 @@ public class MessagePushListener {
             push.put("senderId", event.senderId());
             push.put("contentType", event.type());
             push.put("content", event.content());
+            push.put("extra", event.extra());
             push.put("clientMsgId", event.clientMsgId());
             push.put("createdAt", event.createdAt());
             registry.pushToUsers(event.memberIds(), objectMapper.writeValueAsString(push), null);

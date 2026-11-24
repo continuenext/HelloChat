@@ -1,6 +1,7 @@
 package com.hellochat.message.infrastructure.cache;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellochat.common.event.MessageRecalledEvent;
 import com.hellochat.common.event.MessageSentEvent;
 import com.hellochat.message.api.dto.MessageResponse;
 import io.micrometer.core.instrument.Counter;
@@ -105,9 +106,28 @@ public class HotMessageCache {
                 event.type(),
                 event.content(),
                 event.clientMsgId(),
-                event.createdAt()
+                event.createdAt(),
+                event.extra(),
+                false
         );
         cacheAll(event.conversationId(), List.of(message));
+    }
+
+    /**
+     * 撤回后直接删除会话缓存，下一次历史查询回源 MySQL 取得遮蔽后的内容。
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
+    public void onRecalled(MessageRecalledEvent event) {
+        evict(event.conversationId());
+    }
+
+    public void evict(Long conversationId) {
+        try {
+            redisTemplate.delete(key(conversationId));
+        } catch (Exception ex) {
+            log.warn("hot cache evict failed: conversationId={}, error={}",
+                    conversationId, ex.getMessage());
+        }
     }
 
     private MessageResponse parse(String raw) {

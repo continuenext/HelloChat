@@ -26,6 +26,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -147,9 +148,11 @@ public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFra
         if (conversationId == null || isBlank(clientMsgId) || isBlank(contentType) || isBlank(content)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "conversationId / clientMsgId / contentType / content 不能为空");
         }
+        Long quoteMessageId = asLong(node, "quoteMessageId");
+        List<Long> mentions = asLongList(node, "mentions");
 
         MessageResponse message = messageService.send(userId, conversationId,
-                new SendMessageRequest(clientMsgId, contentType, content));
+                new SendMessageRequest(clientMsgId, contentType, content, quoteMessageId, mentions));
 
         Map<String, Object> ack = frame("ACK");
         ack.put("clientMsgId", clientMsgId);
@@ -157,6 +160,7 @@ public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFra
         ack.put("conversationId", message.conversationId());
         ack.put("seq", message.seq());
         ack.put("status", "PERSISTED");
+        ack.put("extra", message.extra());
         ack.put("createdAt", message.createdAt());
         send(ctx.channel(), ack);
     }
@@ -261,6 +265,29 @@ public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFra
         } catch (NumberFormatException ex) {
             throw new BizException(ErrorCode.BAD_REQUEST, field + " 格式错误");
         }
+    }
+
+    private static List<Long> asLongList(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || value.isNull()) {
+            return List.of();
+        }
+        if (!value.isArray()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 必须是数组");
+        }
+        List<Long> result = new ArrayList<>();
+        for (JsonNode item : value) {
+            String text = item.asText();
+            if (text == null || text.isBlank()) {
+                continue;
+            }
+            try {
+                result.add(Long.valueOf(text.trim()));
+            } catch (NumberFormatException ex) {
+                throw new BizException(ErrorCode.BAD_REQUEST, field + " 格式错误");
+            }
+        }
+        return result;
     }
 
     private static boolean isBlank(String value) {

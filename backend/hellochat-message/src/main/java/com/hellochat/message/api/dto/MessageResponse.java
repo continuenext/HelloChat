@@ -10,18 +10,23 @@ public record MessageResponse(
         String type,
         String content,
         String clientMsgId,
-        String createdAt
+        String createdAt,
+        String extra,
+        boolean recalled
 ) {
     public static MessageResponse from(Message message) {
+        boolean recalled = message.isRecalled();
         return new MessageResponse(
                 message.getId(),
                 message.getConversationId(),
                 message.getSeq() == null ? 0L : message.getSeq(),
                 message.getSenderId(),
                 message.getType(),
-                message.getContent(),
+                recalled ? "" : message.getContent(),
                 message.getClientMsgId(),
-                message.getCreatedAt() == null ? null : message.getCreatedAt().toString()
+                message.getCreatedAt() == null ? null : message.getCreatedAt().toString(),
+                recalled ? null : message.getExtra(),
+                recalled
         );
     }
 }

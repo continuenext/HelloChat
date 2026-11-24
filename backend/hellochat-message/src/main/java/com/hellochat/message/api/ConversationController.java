@@ -6,6 +6,7 @@ import com.hellochat.common.exception.BizException;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.message.api.dto.ConversationResponse;
 import com.hellochat.message.api.dto.CreateSingleConversationRequest;
+import com.hellochat.message.api.dto.ForwardMessageRequest;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MarkReadRequest;
 import com.hellochat.message.api.dto.MessageResponse;
@@ -79,6 +80,25 @@ public class ConversationController {
             @Valid @RequestBody SendMessageRequest request) {
         return ApiResponse.ok(messageService.send(
                 requireId(principal), conversationId, request));
+    }
+
+    @PostMapping("/{id}/messages/{messageId}/recall")
+    public ApiResponse<MessageResponse> recall(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId,
+            @PathVariable("messageId") Long messageId) {
+        return ApiResponse.ok(messageService.recall(
+                requireId(principal), conversationId, messageId));
+    }
+
+    @PostMapping("/{id}/messages/{messageId}/forward")
+    public ApiResponse<List<MessageResponse>> forward(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId,
+            @PathVariable("messageId") Long messageId,
+            @Valid @RequestBody ForwardMessageRequest request) {
+        return ApiResponse.ok(messageService.forward(
+                requireId(principal), conversationId, messageId, request));
     }
 
     @PostMapping("/{id}/read")

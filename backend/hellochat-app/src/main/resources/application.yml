@@ -84,6 +84,9 @@ app:
   rate-limit:
     # 单用户每秒最多发送消息数；压测时可临时调高
     message-per-second: ${RATE_LIMIT_MSG_PER_SECOND:20}
+  message:
+    # 自己去撤回消息的时间窗口
+    recall-window-seconds: ${MESSAGE_RECALL_WINDOW_SECONDS:120}
   outbox:
     enabled: ${OUTBOX_ENABLED:true}
     poll-interval-ms: 1000

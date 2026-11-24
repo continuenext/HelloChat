@@ -14,7 +14,9 @@ public record MessageSentEvent(
         long seq,
         String type,
         String content,
+        String extra,
         String clientMsgId,
         String createdAt
 ) {
 }
+

@@ -346,8 +346,19 @@
     };
   }
 
+  function parseMessageExtra(value) {
+    if (!value) return {};
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
   function mapServerMessage(message) {
     const self = String(message.senderId) === String(state.me.id);
+    const extra = parseMessageExtra(message.extra);
     const base = {
       id: 'm_' + message.id,
       serverMsgId: String(message.id),
@@ -357,8 +368,15 @@
       self,
       time: formatTime(message.createdAt),
       createdAt: message.createdAt,
-      status: self ? '已发送' : undefined
+      status: self ? '已发送' : undefined,
+      recalled: Boolean(message.recalled),
+      quote: extra.quote || null,
+      mentions: extra.mentions || [],
+      forwardedFrom: extra.forwardedFrom || null
     };
+    if (base.recalled) {
+      return Object.assign(base, { type: 'text', text: '' });
+    }
     if (message.type === 'REDPACKET') {
       let packet = {
         packetId: null, blessing: '恭喜发财，大吉大利', type: 'LUCKY',
@@ -455,6 +473,7 @@
 
   function lastMessagePreview(last) {
     if (!last) return '还没有消息，打个招呼吧';
+    if (last.recalled) return '[消息已撤回]';
     if (last.type === 'TEXT') {
       const prefix = String(last.senderId) === String(state.me.id) ? '我: ' : '';
       return prefix + last.content;
@@ -738,7 +757,8 @@
             const icon = notification.type === 'FRIEND_REQUEST' ? '👋'
               : notification.type === 'FRIEND_ACCEPTED' ? '✅'
               : notification.type === 'GROUP_INVITE' ? '👥'
-              : notification.type === 'GROUP_REMOVED' ? '🚪' : '🔔';
+              : notification.type === 'GROUP_REMOVED' ? '🚪'
+              : notification.type === 'GROUP_MENTION' ? '@' : '🔔';
             return '<div class="request-row">' +
               '<div class="avatar sm" style="background:var(--panel-3);color:var(--text)">' + icon + '</div>' +
               '<div class="request-info"><div class="request-name">' + esc(notification.title) + '</div>' +
@@ -907,6 +927,9 @@
       case 'READ':
         handleRemoteRead(frame);
         break;
+      case 'RECALL':
+        handleRecall(frame);
+        break;
       case 'ERROR':
         handleWsError(frame);
         break;
@@ -928,6 +951,12 @@
     message.seq = Number(frame.seq);
     message.status = '已发送';
     message.time = formatTime(frame.createdAt) || message.time;
+    if (frame.extra) {
+      const extra = parseMessageExtra(frame.extra);
+      message.quote = extra.quote || message.quote || null;
+      message.mentions = extra.mentions || message.mentions || [];
+      message.forwardedFrom = extra.forwardedFrom || message.forwardedFrom || null;
+    }
     messageCache.set(chat.serverId, chat.messages);
     chat.lastSeq = Math.max(chat.lastSeq || 0, message.seq);
     if (isActiveChat(chat.id)) refreshMessages();
@@ -956,6 +985,7 @@
       clientMsgId: frame.clientMsgId,
       type: frame.contentType,
       content: frame.content,
+      extra: frame.extra,
       createdAt: frame.createdAt
     });
     const exists = chat.messages.some((item) =>
@@ -964,6 +994,16 @@
     if (!exists) {
       chat.messages = mergeMessages(chat.messages, [message]);
       messageCache.set(chat.serverId, chat.messages);
+    } else {
+      const current = chat.messages.find((item) =>
+        item.serverMsgId === message.serverMsgId ||
+        (message.clientMsgId && item.clientMsgId === message.clientMsgId));
+      if (current && frame.extra) {
+        const extra = parseMessageExtra(frame.extra);
+        current.quote = extra.quote || current.quote || null;
+        current.mentions = extra.mentions || current.mentions || [];
+        current.forwardedFrom = extra.forwardedFrom || current.forwardedFrom || null;
+      }
     }
     chat.serverPreview = (message.self ? '我: ' : '') + message.text;
     chat.lastTime = message.time;
@@ -1005,6 +1045,24 @@
       if (message.self && Number(message.seq) <= readSeq) message.status = '已读';
     });
     if (isActiveChat(chat.id)) refreshMessages();
+  }
+
+  function handleRecall(frame) {
+    const chat = state.chats.find((item) => item.serverId === String(frame.conversationId));
+    if (!chat) return;
+    const message = (chat.messages || []).find((item) =>
+      String(item.serverMsgId) === String(frame.serverMsgId));
+    if (!message) return;
+    message.recalled = true;
+    message.text = '';
+    message.quote = null;
+    message.mentions = [];
+    if (Number(message.seq) >= Number(chat.lastSeq || 0)) {
+      chat.serverPreview = '[消息已撤回]';
+    }
+    messageCache.set(chat.serverId, chat.messages);
+    if (isActiveChat(chat.id)) refreshMessages();
+    renderListContent();
   }
 
   function handleWsError(frame) {
@@ -1329,11 +1387,23 @@
     return chat.username ? '@' + chat.username : 'HelloChat 用户';
   }
 
+  function composerQuoteHtml(chat) {
+    const quote = chat.quoteTarget;
+    if (!quote) return '';
+    return '<div class="composer-quote">' +
+      '<div class="composer-quote-body"><span>引用 ' + esc(quote.senderName || '消息') + '</span>' +
+      '<div>' + esc(quote.preview || '') + '</div></div>' +
+      '<button type="button" class="composer-quote-cancel" data-action="cancel-quote">×</button></div>';
+  }
+
   function chatViewHtml() {
     const chat = activeChat();
     if (!chat) {
       return '<div class="empty"><div class="empty-icon">💬</div>暂无会话</div>';
     }
+    const mentionTool = chat.type === 'group'
+      ? '<button class="tool-btn mention-tool" data-action="open-mention" title="提醒群成员">@</button>'
+      : '';
     return '<div class="chat-view">' +
       '<header class="chat-head">' +
         '<div class="who" data-action="toggle-detail">' +
@@ -1354,8 +1424,10 @@
           '<button class="tool-btn" data-action="send-image" title="发送图片"><svg><use href="#i-image"/></svg></button>' +
           '<button class="tool-btn" data-action="send-file" title="发送文件"><svg><use href="#i-file"/></svg></button>' +
           '<button class="tool-btn" data-action="open-redpacket" title="发红包" style="font-size:19px">🧧</button>' +
+          mentionTool +
           '<span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>' +
         '</div>' +
+        composerQuoteHtml(chat) +
         '<div class="composer-box">' +
           '<textarea id="msgInput" rows="1" placeholder="发消息给 ' + esc(chat.name) + '…"></textarea>' +
           '<button class="send-btn" data-action="send" title="发送"><svg><use href="#i-send"/></svg></button>' +
@@ -1390,15 +1462,58 @@
     }
     const sender = senderEntity(chat, message);
     const showSender = chat.type === 'group' && !message.self;
-    return '<div class="msg-row ' + (message.self ? 'self' : '') + '">' +
+    const actions = message.serverMsgId
+      ? '<button type="button" class="msg-more" data-action="message-actions" ' +
+        'data-chat="' + chat.id + '" data-msg="' + esc(message.serverMsgId) + '" title="消息操作">⋯</button>'
+      : '';
+    return '<div class="msg-row ' + (message.self ? 'self' : '') + '"' +
+      (message.serverMsgId ? ' id="m_' + esc(message.serverMsgId) + '"' : '') + '>' +
       avatarHtml(sender) +
       '<div class="bubble-wrap">' +
         (showSender ? '<span class="sender">' + esc(sender.name) + '</span>' : '') +
         bubbleHtml(chat, message) +
         '<span class="meta">' + esc(message.time || '') +
-        (message.self && message.status ? ' · ' + esc(message.status) : '') + '</span>' +
+        (message.self && message.status ? ' · ' + esc(message.status) : '') + actions + '</span>' +
       '</div>' +
     '</div>';
+  }
+
+  function quoteSenderName(chat, quote) {
+    if (!quote) return '消息';
+    if (String(quote.senderId) === String(state.me.id)) return '我';
+    if (chat.type === 'group') {
+      const member = (chat.members || []).find((item) => String(item.id) === String(quote.senderId));
+      if (member) return member.name;
+    }
+    return chat.name || '消息';
+  }
+
+  function quoteHtml(chat, message) {
+    const quote = message.quote;
+    if (!quote) return '';
+    return '<div class="quote-block" data-action="jump-quote" data-msg="' +
+      esc(quote.messageId || '') + '">' +
+      '<span class="quote-name">' + esc(quoteSenderName(chat, quote)) + '</span>' +
+      '<span class="quote-snippet">' + esc(quote.snippet || '') + '</span></div>';
+  }
+
+  function forwardedHtml(message) {
+    if (!message.forwardedFrom) return '';
+    return '<div class="forward-tag">转发消息</div>';
+  }
+
+  function mentionTextHtml(chat, text, mentions) {
+    let html = esc(text || '');
+    if (!mentions || !mentions.length) return html.replace(/\n/g, '<br>');
+    const names = (chat.members || [])
+      .filter((member) => mentions.some((id) => String(id) === String(member.id)))
+      .map((member) => member.name)
+      .sort((a, b) => b.length - a.length);
+    for (const name of names) {
+      html = html.split('@' + esc(name)).join(
+        '<span class="mention">@' + esc(name) + '</span>');
+    }
+    return html.replace(/\n/g, '<br>');
   }
 
   function citationHtml(citations) {
@@ -1412,12 +1527,16 @@
   }
 
   function bubbleHtml(chat, message) {
+    if (message.recalled) {
+      return '<div class="bubble recalled">消息已撤回</div>';
+    }
     if (message.type === 'text') {
       if (message.thinking) {
         return '<div class="bubble ai-thinking">正在思考' +
           '<span class="typing"><span></span><span></span><span></span></span></div>';
       }
-      return '<div class="bubble">' + esc(message.text).replace(/\n/g, '<br>') +
+      return '<div class="bubble">' + quoteHtml(chat, message) + forwardedHtml(message) +
+        mentionTextHtml(chat, message.text, message.mentions) +
         citationHtml(message.citations) + '</div>';
     }
     if (message.type === 'image') {
@@ -1784,6 +1903,193 @@
     box.scrollTop = box.scrollHeight;
   }
 
+  function findChatById(chatId) {
+    return state.chats.find((item) => item.id === chatId) || null;
+  }
+
+  function findServerMessage(chat, messageId) {
+    return (chat.messages || []).find((item) =>
+      String(item.serverMsgId) === String(messageId)) || null;
+  }
+
+  function messagePreviewText(message) {
+    if (!message) return '';
+    if (message.type === 'text') return message.text || '';
+    if (message.type === 'image') return '[图片]';
+    if (message.type === 'file') return '[文件] ' + (message.fileName || '');
+    if (message.type === 'redpacket') return '[红包] ' + ((message.packet && message.packet.blessing) || '');
+    return '[' + (message.type || '消息') + ']';
+  }
+
+  function canRecall(message) {
+    if (!message || !message.self || message.recalled || !message.createdAt) return false;
+    if (message.type === 'redpacket') return false;
+    const created = Date.parse(message.createdAt);
+    return Number.isFinite(created) && Date.now() - created <= 120000;
+  }
+
+  function openMessageActions(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findServerMessage(chat, messageId);
+    if (!chat || !message) return;
+    const quoteButton = !message.recalled
+      ? '<button class="btn-soft" data-action="quote-message" data-chat="' + chat.id +
+        '" data-msg="' + esc(message.serverMsgId) + '">引用</button>'
+      : '';
+    const forwardButton = !message.recalled && message.type !== 'redpacket'
+      ? '<button class="btn-soft" data-action="forward-message" data-chat="' + chat.id +
+        '" data-msg="' + esc(message.serverMsgId) + '">转发</button>'
+      : '';
+    const recallButton = canRecall(message)
+      ? '<button class="btn-soft danger" data-action="recall-message" data-chat="' + chat.id +
+        '" data-msg="' + esc(message.serverMsgId) + '">撤回</button>'
+      : '';
+    openModal('<h3>消息操作</h3>' +
+      '<div class="message-preview">' + esc(messagePreviewText(message).slice(0, 120)) + '</div>' +
+      '<div class="modal-actions message-actions">' + quoteButton + forwardButton + recallButton +
+      '<button class="btn-soft" data-action="modal-close">取消</button></div>');
+  }
+
+  function quoteMessage(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findServerMessage(chat, messageId);
+    if (!chat || !message) return;
+    const draft = $('#msgInput') ? $('#msgInput').value : '';
+    chat.quoteTarget = {
+      messageId: message.serverMsgId,
+      senderId: message.senderId,
+      senderName: message.self ? '我' : senderEntity(chat, message).name,
+      preview: messagePreviewText(message).slice(0, 120)
+    };
+    closeModal();
+    render();
+    const input = $('#msgInput');
+    if (input) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }
+  }
+
+  function cancelQuote() {
+    const chat = activeChat();
+    if (!chat) return;
+    const draft = $('#msgInput') ? $('#msgInput').value : '';
+    chat.quoteTarget = null;
+    render();
+    const input = $('#msgInput');
+    if (input) {
+      input.value = draft;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    }
+  }
+
+  function jumpToMessage(messageId) {
+    const row = document.getElementById('m_' + messageId);
+    if (!row) {
+      toast('原消息不在当前已加载的消息中');
+      return;
+    }
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('msg-highlight');
+    setTimeout(() => row.classList.remove('msg-highlight'), 1400);
+  }
+
+  async function recallMessage(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findServerMessage(chat, messageId);
+    if (!chat || !message) return;
+    if (!confirm('撤回这条消息？')) return;
+    try {
+      const recalled = await window.HCApi.request(
+        '/conversations/' + chat.serverId + '/messages/' + messageId + '/recall',
+        { method: 'POST' });
+      closeModal();
+      handleRecall({
+        conversationId: chat.serverId,
+        serverMsgId: recalled.id || messageId,
+        seq: recalled.seq
+      });
+      toast('已撤回');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function openForwardModal(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findServerMessage(chat, messageId);
+    if (!chat || !message) return;
+    const targets = state.chats.filter((item) => item.server && item.type !== 'ai');
+    closeModal();
+    openModal('<h3>转发到</h3>' +
+      '<div class="forward-list">' +
+        targets.map((target) =>
+          '<button class="forward-target" data-action="forward-to" data-source-chat="' + chat.id +
+          '" data-target-chat="' + target.id + '" data-msg="' + esc(message.serverMsgId) + '">' +
+          avatarHtml(target, 'sm') + '<span>' + esc(target.name) + '</span></button>').join('') +
+      '</div>' +
+      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button></div>');
+  }
+
+  async function forwardMessage(sourceChatId, targetChatId, messageId) {
+    const source = findChatById(sourceChatId);
+    const target = findChatById(targetChatId);
+    if (!source || !target || !target.server) return;
+    closeModal();
+    try {
+      await window.HCApi.request(
+        '/conversations/' + source.serverId + '/messages/' + messageId + '/forward',
+        {
+          method: 'POST',
+          body: {
+            requestId: 'f_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+            targetConversationIds: [target.serverId]
+          }
+        });
+      toast('已转发给 ' + target.name);
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function openMentionModal() {
+    const chat = activeChat();
+    if (!chat || chat.type !== 'group') return;
+    const members = (chat.members || []).filter((member) =>
+      String(member.id) !== String(state.me.id));
+    if (!members.length) {
+      toast('群成员还没加载完成');
+      return;
+    }
+    openModal('<h3>提醒谁</h3>' +
+      '<div class="mention-list">' + members.map((member) =>
+        '<button class="mention-target" data-action="insert-mention" data-user="' + esc(member.id) +
+        '" data-name="' + esc(member.name) + '">' + avatarHtml(member, 'sm') +
+        '<span>' + esc(member.name) + '</span></button>').join('') +
+      '</div><div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button></div>');
+  }
+
+  function insertMention(userId, name) {
+    const chat = activeChat();
+    const input = $('#msgInput');
+    if (!chat || !input) return;
+    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
+    const end = input.selectionEnd == null ? input.value.length : input.selectionEnd;
+    const token = '@' + name + ' ';
+    input.value = input.value.slice(0, start) + token + input.value.slice(end);
+    const cursor = start + token.length;
+    input.setSelectionRange(cursor, cursor);
+    chat.pendingMentions = chat.pendingMentions || [];
+    if (!chat.pendingMentions.some((item) => String(item.id) === String(userId))) {
+      chat.pendingMentions.push({ id: String(userId), name });
+    }
+    closeModal();
+    input.focus();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   function sendCurrentMessage() {
     const chat = activeChat();
     const input = $('#msgInput');
@@ -1800,10 +2106,23 @@
     }
 
     const clientMsgId = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const quoteTarget = chat.quoteTarget || null;
+    const pendingMentions = (chat.pendingMentions || [])
+      .filter((mention) => text.includes('@' + mention.name));
+    const quote = quoteTarget ? {
+      messageId: String(quoteTarget.messageId),
+      senderId: quoteTarget.senderId == null ? '' : String(quoteTarget.senderId),
+      snippet: quoteTarget.preview || '',
+      type: 'TEXT'
+    } : null;
+    const mentions = pendingMentions.map((mention) => String(mention.id));
     const temp = {
       id: 'tmp_' + clientMsgId, clientMsgId, self: true, type: 'text',
-      text, time: timeNow(), status: '发送中', seq: null
+      text, time: timeNow(), status: '发送中', seq: null,
+      quote, mentions
     };
+    chat.quoteTarget = null;
+    chat.pendingMentions = [];
     chat.messages = chat.messages || [];
     chat.messages.push(temp);
     chat.serverPreview = '我: ' + text;
@@ -1812,12 +2131,15 @@
     refreshMessages();
     renderListContent();
 
-    const sent = wsClient && wsClient.send({
+    const frame = {
       type: 'SEND', conversationId: chat.serverId,
       clientMsgId, contentType: 'TEXT', content: text
-    });
+    };
+    if (quote) frame.quoteMessageId = quote.messageId;
+    if (mentions.length) frame.mentions = mentions;
+    const sent = wsClient && wsClient.send(frame);
     if (!sent) {
-      sendViaRest(chat, clientMsgId, 'TEXT', text, temp);
+      sendViaRest(chat, clientMsgId, 'TEXT', text, temp, quote, mentions);
     }
 
     setTimeout(() => {
@@ -1828,11 +2150,14 @@
     }, 12000);
   }
 
-  async function sendViaRest(chat, clientMsgId, contentType, content, temp) {
+  async function sendViaRest(chat, clientMsgId, contentType, content, temp, quote, mentions) {
     try {
+      const body = { clientMsgId, contentType, content };
+      if (quote && quote.messageId) body.quoteMessageId = quote.messageId;
+      if (mentions && mentions.length) body.mentions = mentions;
       const message = await window.HCApi.request('/conversations/' + chat.serverId + '/messages', {
         method: 'POST',
-        body: { clientMsgId, contentType, content }
+        body
       });
       handleAck({
         clientMsgId,
@@ -2016,6 +2341,8 @@
 
   async function sendServerAttachment(chat, file, kind) {
     if (!chat || !chat.server) return;
+    // 当前版本的附件发送不携带引用；避免残留引用条
+    chat.quoteTarget = null;
     const maxBytes = kind === 'IMAGE' ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
     if (file.size > maxBytes) {
       toast(kind === 'IMAGE' ? '图片不能超过 5MB' : '文件不能超过 20MB');
@@ -3088,6 +3415,33 @@
         break;
       case 'open-redpacket':
         openRedPacketModal();
+        break;
+      case 'message-actions':
+        openMessageActions(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'quote-message':
+        quoteMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'cancel-quote':
+        cancelQuote();
+        break;
+      case 'forward-message':
+        openForwardModal(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'forward-to':
+        forwardMessage(element.dataset.sourceChat, element.dataset.targetChat, element.dataset.msg);
+        break;
+      case 'recall-message':
+        recallMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'jump-quote':
+        jumpToMessage(element.dataset.msg);
+        break;
+      case 'open-mention':
+        openMentionModal();
+        break;
+      case 'insert-mention':
+        insertMention(element.dataset.user, element.dataset.name);
         break;
       case 'claim-packet':
         claimPacket(element.dataset.chat, element.dataset.msg);

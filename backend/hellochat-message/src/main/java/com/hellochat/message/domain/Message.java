@@ -14,6 +14,9 @@ public class Message {
     public static final String TYPE_FILE = "FILE";
     public static final String TYPE_REDPACKET = "REDPACKET";
 
+    public static final int STATUS_NORMAL = 0;
+    public static final int STATUS_RECALLED = 1;
+
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long conversationId;
@@ -22,7 +25,11 @@ public class Message {
     private String clientMsgId;
     private String type;
     private String content;
+    private String extra;
+    private Long quoteMessageId;
     private Integer status;
+    private LocalDateTime recalledAt;
+    private Long recalledBy;
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -81,12 +88,48 @@ public class Message {
         this.content = content;
     }
 
+    public String getExtra() {
+        return extra;
+    }
+
+    public void setExtra(String extra) {
+        this.extra = extra;
+    }
+
+    public Long getQuoteMessageId() {
+        return quoteMessageId;
+    }
+
+    public void setQuoteMessageId(Long quoteMessageId) {
+        this.quoteMessageId = quoteMessageId;
+    }
+
     public Integer getStatus() {
         return status;
     }
 
     public void setStatus(Integer status) {
         this.status = status;
+    }
+
+    public LocalDateTime getRecalledAt() {
+        return recalledAt;
+    }
+
+    public void setRecalledAt(LocalDateTime recalledAt) {
+        this.recalledAt = recalledAt;
+    }
+
+    public Long getRecalledBy() {
+        return recalledBy;
+    }
+
+    public void setRecalledBy(Long recalledBy) {
+        this.recalledBy = recalledBy;
+    }
+
+    public boolean isRecalled() {
+        return status != null && status == STATUS_RECALLED;
     }
 
     public LocalDateTime getCreatedAt() {

@@ -361,6 +361,58 @@ html[data-theme="dark"] .login-card {
   border-bottom-left-radius: 16px; border-bottom-right-radius: 5px;
 }
 .bubble.bare { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.bubble.recalled { color: var(--muted); font-style: italic; background: var(--panel-2); }
+.quote-block {
+  margin-bottom: 7px; padding: 6px 9px; border-left: 3px solid var(--primary);
+  border-radius: 7px; background: rgba(79, 124, 255, .07);
+  font-size: 12px; line-height: 1.45; cursor: pointer;
+}
+.quote-name { display: block; color: var(--primary); font-weight: 600; margin-bottom: 2px; }
+.quote-snippet { color: var(--muted); display: block; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forward-tag {
+  display: inline-block; margin-bottom: 5px; padding: 1px 6px; border-radius: 5px;
+  background: var(--panel-2); color: var(--muted); font-size: 10px;
+}
+.mention { color: var(--primary); font-weight: 600; }
+.msg-more {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 0 2px; font-size: 13px; line-height: 1; opacity: .35;
+}
+.msg-more:hover { opacity: 1; color: var(--primary); }
+.msg-highlight .bubble { animation: msg-flash 1.4s ease; }
+@keyframes msg-flash {
+  0%, 100% { box-shadow: 0 2px 10px rgba(30, 45, 80, .05); }
+  30% { box-shadow: 0 0 0 4px rgba(79, 124, 255, .28); }
+}
+.composer-quote {
+  display: flex; align-items: center; gap: 8px; margin: 8px 0 0;
+  padding: 8px 11px; border-radius: 10px; background: var(--panel-2);
+  border-left: 3px solid var(--primary);
+}
+.composer-quote-body { flex: 1; min-width: 0; font-size: 11px; color: var(--muted); }
+.composer-quote-body span { color: var(--primary); font-weight: 600; }
+.composer-quote-body div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+.composer-quote-cancel {
+  border: 0; background: transparent; color: var(--muted);
+  cursor: pointer; font-size: 18px; line-height: 1; padding: 0 2px;
+}
+.composer-quote-cancel:hover { color: var(--text); }
+.mention-tool { font-weight: 700; color: var(--primary); }
+.message-preview {
+  margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel-2); color: var(--muted); font-size: 12px; line-height: 1.5;
+}
+.message-actions { flex-wrap: wrap; }
+.forward-list, .mention-list {
+  display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto;
+}
+.forward-target, .mention-target {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--panel); color: var(--text); cursor: pointer; text-align: left;
+  font-size: 13px;
+}
+.forward-target:hover, .mention-target:hover { border-color: var(--primary); background: var(--panel-2); }
 .ai-thinking { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .ai-thinking .typing { padding: 0; border: 0; background: transparent; width: auto; }
 .ai-citations {
