@@ -150,13 +150,22 @@
   async function logout() {
     try {
       if (session) {
-        await request('/auth/logout', { method: 'POST', retry: false });
+        await request('/auth/logout', {
+          method: 'POST',
+          body: { refreshToken: session.refreshToken },
+          retry: false
+        });
       }
     } catch (e) { /* ignore */ }
     clear();
   }
 
   const isAuthError = (err) => Boolean(err && (err.name === 'AuthError' || err.status === 401));
+
+  function syncFromStorage() {
+    session = loadSession();
+    return Boolean(session);
+  }
 
   window.HCApi = {
     request,
@@ -165,6 +174,8 @@
     logout,
     hasSession: () => Boolean(session),
     getToken: () => (session ? session.accessToken : null),
+    getExpiresAt: () => (session ? Number(session.expiresAt || 0) : 0),
+    syncFromStorage,
     ensureToken,
     clear,
     isAuthError

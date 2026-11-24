@@ -20,6 +20,7 @@
 | M3 朋友圈与红包 | ✅ 朋友圈 Feed / 点赞评论 / 红包 Lua 原子领取 / Transactional Outbox |
 | M3.5 钱包与资金闭环 | ✅ 钱包余额 / 演示充值 / 发红包扣款 / 领取入账 / 过期退款 / 定时对账（Kafka 待后续） |
 | M3.6 规则与文件 | ✅ 红包权限规则 / 发送时成员快照 / 定时任务分布式锁 / 后端代理 MinIO 图片上传 |
+| M3.7 会话安全 | ✅ 30 分钟空闲退出 / 切页校验 / 多标签同步 / refresh 24h + 绝对会话 7 天 / WS 重鉴权 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -34,7 +35,7 @@ http://<服务器公网IP>/hellochat/
 
 已对接真实后端：
 
-- 登录 / 注册（JWT 双令牌，自动刷新）
+- 登录 / 注册（JWT 双令牌，自动刷新；30 分钟无操作自动退出）
 - 会话列表、单聊、历史消息、未读数
 - 好友搜索、好友申请、接受/拒绝、删除好友、拉黑
 - WebSocket 实时收发、ACK / 送达 / 已读回执、断线重连
@@ -124,6 +125,7 @@ bash scripts/start-app.sh
 curl http://127.0.0.1:8080/actuator/health
 
 # 4. 端到端测试
+node scripts/auth-session-e2e.mjs # 会话安全：轮换/登出/refresh TTL（9/9）
 bash scripts/e2e-m1.sh        # REST：好友 / 单聊 / 幂等 / 未读 / 拉黑（23/23）
 node scripts/ws-e2e.mjs       # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
 node scripts/group-e2e.mjs    # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
@@ -247,6 +249,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M3 | ✅ 朋友圈、红包（Lua + Outbox） |
 | M3.5 | ✅ 钱包、充值、退款、对账；Kafka、真实支付、ES 搜索待后续 |
 | M3.6 | ✅ 红包规则补强、发送时成员快照、定时任务锁、图片上传 |
+| M3.7 | ✅ 空闲退出、切页校验、多标签同步、绝对会话上限、WS 重鉴权 |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
 | M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |

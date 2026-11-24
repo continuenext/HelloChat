@@ -38,6 +38,10 @@
   ];
   const ME_COLOR = grad('#5b8cff', '#8b5cf6');
   const LOCAL_KEY = 'hellochat_local_v1';
+  const configuredIdleMs = Number(window.HC_SESSION_IDLE_MS);
+  const SESSION_IDLE_MS = configuredIdleMs >= 1000 ? configuredIdleMs : 30 * 60 * 1000;
+  const ACTIVITY_THROTTLE_MS = Math.min(5000, Math.max(100, Math.floor(SESSION_IDLE_MS / 4)));
+  const SESSION_CHECK_INTERVAL_MS = Math.max(250, Math.min(30000, Math.floor(SESSION_IDLE_MS / 4)));
 
   function firstChar(name) {
     const text = String(name || '').trim();
@@ -195,6 +199,134 @@
   let wsEverConnected = false;
   let momentsLoaded = false;
   let momentsCursor = null;
+  let lastActivityAt = Date.now();
+  let lastActivityWriteAt = 0;
+  let idleTimer = null;
+  let tokenRefreshTimer = null;
+  let lastRevalidateAt = 0;
+  let sessionClosing = false;
+
+  /* ---------------- 会话生命周期 ---------------- */
+  function markActivity() {
+    if (!state.loggedIn) return;
+    const now = Date.now();
+    if (now - lastActivityWriteAt < ACTIVITY_THROTTLE_MS) return;
+    lastActivityWriteAt = now;
+    lastActivityAt = now;
+  }
+
+  function startSessionWatchers() {
+    stopSessionWatchers();
+    lastActivityAt = Date.now();
+    lastActivityWriteAt = 0;
+    lastRevalidateAt = 0;
+    sessionClosing = false;
+    idleTimer = setInterval(checkIdle, SESSION_CHECK_INTERVAL_MS);
+    scheduleTokenRefresh();
+  }
+
+  function stopSessionWatchers() {
+    if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
+    if (tokenRefreshTimer) {
+      clearTimeout(tokenRefreshTimer);
+      tokenRefreshTimer = null;
+    }
+  }
+
+  function checkIdle() {
+    if (!state.loggedIn) return;
+    if (Date.now() - lastActivityAt >= SESSION_IDLE_MS) {
+      closeSession('长时间未操作，已自动退出', true);
+    }
+  }
+
+  function scheduleTokenRefresh() {
+    if (tokenRefreshTimer) {
+      clearTimeout(tokenRefreshTimer);
+      tokenRefreshTimer = null;
+    }
+    if (!state.loggedIn) return;
+    const expiresAt = window.HCApi.getExpiresAt();
+    if (!expiresAt) return;
+    const delay = Math.max(5000, expiresAt - Date.now() - 60000);
+    tokenRefreshTimer = setTimeout(async () => {
+      if (!state.loggedIn) return;
+      try {
+        await window.HCApi.ensureToken();
+        if (wsClient) wsClient.reconnect();
+        scheduleTokenRefresh();
+      } catch (e) {
+        if (window.HCApi.isAuthError(e)) {
+          closeSession('登录已过期，请重新登录', false);
+        } else {
+          tokenRefreshTimer = setTimeout(scheduleTokenRefresh, 30000);
+        }
+      }
+    }, delay);
+  }
+
+  async function revalidateSession() {
+    if (!state.loggedIn || sessionClosing) return;
+    const now = Date.now();
+    if (now - lastRevalidateAt < 30000) return;
+    lastRevalidateAt = now;
+    try {
+      await window.HCApi.request('/users/me');
+    } catch (e) {
+      if (window.HCApi.isAuthError(e)) {
+        closeSession('登录已过期，请重新登录', false);
+      }
+    }
+  }
+
+  function closeSession(message, revokeOnServer) {
+    if (sessionClosing || !state.loggedIn) return;
+    sessionClosing = true;
+    stopSessionWatchers();
+    const finish = () => {
+      resetClientSession();
+      toast(message);
+      sessionClosing = false;
+    };
+    if (revokeOnServer) {
+      window.HCApi.logout().finally(finish);
+    } else {
+      window.HCApi.clear();
+      finish();
+    }
+  }
+
+  function resetClientSession() {
+    if (wsClient) wsClient.close();
+    wsClient = null;
+    wsStatus = 'offline';
+    wsEverConnected = false;
+    messageCache.clear();
+    groupCache.clear();
+    notifyUnread = 0;
+    notifications = [];
+    momentsLoaded = false;
+    momentsCursor = null;
+    momentDraft = '';
+    momentImageUrls = [];
+    momentUploading = false;
+    state.loggedIn = false;
+    state.chats = [];
+    state.moments = [];
+    state.contacts = { friends: [], requests: [], groups: [] };
+    state.blacklist = [];
+    state.blacklistUsers = [];
+    state.wallet = { balanceCents: 0, loaded: false };
+    server.conversations = [];
+    server.friends = [];
+    server.requests = [];
+    server.blacklist = [];
+    server.groups = [];
+    render();
+  }
 
   /* ---------------- 数据映射 ---------------- */
   function buildAiChat() {
@@ -848,12 +980,7 @@
   }
 
   function onAuthLost() {
-    toast('登录已过期，请重新登录');
-    if (wsClient) wsClient.close();
-    window.HCApi.clear();
-    state.loggedIn = false;
-    state.wallet = { balanceCents: 0, loaded: false };
-    render();
+    closeSession('登录已过期，请重新登录', false);
   }
 
   /* ---------------- 启动 / 登录 ---------------- */
@@ -870,6 +997,7 @@
     momentUploading = false;
     state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
+    startSessionWatchers();
     rebuildChats();
     render();
     refreshWallet().catch(() => {});
@@ -922,33 +1050,7 @@
   }
 
   function logout() {
-    window.HCApi.logout().finally(() => {
-      if (wsClient) wsClient.close();
-      wsClient = null;
-      wsStatus = 'offline';
-      messageCache.clear();
-      groupCache.clear();
-      notifyUnread = 0;
-      notifications = [];
-      momentsLoaded = false;
-      momentsCursor = null;
-      momentDraft = '';
-      momentImageUrls = [];
-      momentUploading = false;
-      state.loggedIn = false;
-      state.chats = [];
-      state.moments = [];
-      state.contacts = { friends: [], requests: [], groups: [] };
-      state.blacklist = [];
-      state.blacklistUsers = [];
-      state.wallet = { balanceCents: 0, loaded: false };
-      server.conversations = [];
-      server.friends = [];
-      server.requests = [];
-      server.blacklist = [];
-      toast('已退出登录');
-      render();
-    });
+    closeSession('已退出登录', true);
   }
 
   /* ---------------- 渲染：整体 ---------------- */
@@ -2926,6 +3028,28 @@
   document.addEventListener('input', handleInput);
   document.addEventListener('change', handleChange);
   document.addEventListener('keydown', handleKeydown);
+  ['click', 'keydown', 'input', 'touchstart', 'mousemove'].forEach((eventName) => {
+    document.addEventListener(eventName, markActivity, { passive: true });
+  });
+  window.addEventListener('scroll', markActivity, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      markActivity();
+      revalidateSession();
+    }
+  });
+  window.addEventListener('storage', (event) => {
+    if (event.key && event.key.indexOf('hellochat_auth_v1') !== 0) return;
+    const hasSession = window.HCApi.syncFromStorage();
+    if (!hasSession && state.loggedIn) {
+      closeSession('登录状态已在其他窗口退出', false);
+      return;
+    }
+    if (hasSession && state.loggedIn) {
+      scheduleTokenRefresh();
+      if (wsClient) wsClient.reconnect();
+    }
+  });
 
   applyTheme();
   if (window.HCApi.hasSession()) {

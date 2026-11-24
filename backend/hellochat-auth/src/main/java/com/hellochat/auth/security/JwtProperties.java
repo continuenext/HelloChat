@@ -7,7 +7,8 @@ public class JwtProperties {
 
     private String secret;
     private long accessTtlSeconds = 900;
-    private long refreshTtlSeconds = 604800;
+    private long refreshTtlSeconds = 86400;
+    private long absoluteSessionSeconds = 604800;
     private String issuer = "hellochat";
 
     public String getSecret() {
@@ -32,6 +33,14 @@ public class JwtProperties {
 
     public void setRefreshTtlSeconds(long refreshTtlSeconds) {
         this.refreshTtlSeconds = refreshTtlSeconds;
+    }
+
+    public long getAbsoluteSessionSeconds() {
+        return absoluteSessionSeconds;
+    }
+
+    public void setAbsoluteSessionSeconds(long absoluteSessionSeconds) {
+        this.absoluteSessionSeconds = absoluteSessionSeconds;
     }
 
     public String getIssuer() {

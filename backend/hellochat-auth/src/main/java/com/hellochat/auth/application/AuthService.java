@@ -6,6 +6,7 @@ import com.hellochat.auth.api.dto.RegisterRequest;
 import com.hellochat.auth.api.dto.TokenResponse;
 import com.hellochat.auth.domain.UserAuth;
 import com.hellochat.auth.infrastructure.mapper.UserAuthMapper;
+import com.hellochat.auth.infrastructure.redis.SessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import com.hellochat.auth.security.JwtService;
 import com.hellochat.common.api.ErrorCode;
@@ -24,17 +25,20 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
+    private final SessionRegistry sessionRegistry;
 
     public AuthService(UserService userService,
                        UserAuthMapper userAuthMapper,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
-                       TokenBlacklist tokenBlacklist) {
+                       TokenBlacklist tokenBlacklist,
+                       SessionRegistry sessionRegistry) {
         this.userService = userService;
         this.userAuthMapper = userAuthMapper;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
+        this.sessionRegistry = sessionRegistry;
     }
 
     @Transactional
@@ -52,7 +56,7 @@ public class AuthService {
         auth.setUserId(user.getId());
         auth.setPasswordHash(passwordEncoder.encode(request.password()));
         userAuthMapper.insert(auth);
-        return issueTokens(user);
+        return startSessionAndIssueTokens(user);
     }
 
     public TokenResponse login(LoginRequest request) {
@@ -65,7 +69,7 @@ public class AuthService {
         if (auth == null || !passwordEncoder.matches(request.password(), auth.getPasswordHash())) {
             throw new BizException(ErrorCode.INVALID_CREDENTIALS);
         }
-        return issueTokens(user);
+        return startSessionAndIssueTokens(user);
     }
 
     /**
@@ -77,20 +81,37 @@ public class AuthService {
             throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN);
         }
         tokenBlacklist.blacklist(parsed.jti(), parsed.expiresAt());
+        if (!sessionRegistry.isActive(parsed.userId())) {
+            throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "会话已超过最长有效期，请重新登录");
+        }
         User user = userService.findById(parsed.userId());
         return issueTokens(user);
     }
 
     /**
-     * 登出：把当前 access token 加入黑名单，剩余有效期内不可再用。
+     * 登出：把当前 access token 加入黑名单，并清除绝对会话，使 refresh token 也不能再用。
      */
-    public void logout(String accessToken) {
+    public void logout(String accessToken, String refreshToken) {
         try {
             JwtService.ParsedToken parsed = jwtService.parseAccess(accessToken);
             tokenBlacklist.blacklist(parsed.jti(), parsed.expiresAt());
+            sessionRegistry.clear(parsed.userId());
         } catch (BizException ignored) {
-            // 令牌已过期或无效，直接视为登出成功
+            // access token 已过期或无效，仍尝试撤销 refresh token
         }
+        if (refreshToken != null && !refreshToken.isBlank()) {
+            try {
+                JwtService.ParsedToken parsedRefresh = jwtService.parseRefresh(refreshToken);
+                tokenBlacklist.blacklist(parsedRefresh.jti(), parsedRefresh.expiresAt());
+            } catch (BizException ignored) {
+                // refresh token 已过期或无效
+            }
+        }
+    }
+
+    private TokenResponse startSessionAndIssueTokens(User user) {
+        sessionRegistry.start(user.getId());
+        return issueTokens(user);
     }
 
     private TokenResponse issueTokens(User user) {
