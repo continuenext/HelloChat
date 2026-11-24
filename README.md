@@ -237,6 +237,3 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |
 
 详细说明见 `docs/requirements.md` 第 6 节。
-
----
-
