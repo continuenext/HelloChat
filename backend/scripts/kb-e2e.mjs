@@ -126,6 +126,17 @@ try {
       JSON.stringify(chat.json?.data?.answer));
   }
 
+  await api('POST', '/ai/chat', normalToken, {
+    sessionId: 'rewrite-' + suffix, message: '彩虹计划是什么？'
+  });
+  const followUp = await api('POST', '/ai/chat', normalToken, {
+    sessionId: 'rewrite-' + suffix, message: '它呢？'
+  });
+  check('追问会结合上一轮问题做检索改写',
+    (followUp.json?.data?.citations || []).some((citation) =>
+      String(citation.title).includes('彩虹计划') || String(citation.documentId) === String(docId)),
+    JSON.stringify(followUp.json?.data?.citations));
+
   const privateKb = await api('POST', '/ai/kbs', adminToken, {
     name: '私有知识库 ' + suffix, visibility: 'PRIVATE'
   });

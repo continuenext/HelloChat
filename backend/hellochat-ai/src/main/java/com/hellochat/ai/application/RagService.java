@@ -1,9 +1,16 @@
 package com.hellochat.ai.application;
 
 import com.hellochat.ai.api.dto.AiCitation;
+import com.hellochat.ai.domain.KbChunk;
+import com.hellochat.ai.domain.KbDocument;
+import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
+import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.lock.DistributedJobLock;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import dev.langchain4j.data.document.Document;
 import dev.langchain4j.data.document.DocumentSplitter;
 import dev.langchain4j.data.document.Metadata;
@@ -40,10 +47,15 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
@@ -58,6 +70,11 @@ public class RagService {
     private static final String SEED_LOCK = "ai:kb:seed:v1";
     private static final String SEED_MARKER = "ai:kb:builtin:seed:v1";
     private static final int SNIPPET_MAX = 600;
+    private static final Set<String> STOP_TERMS = Set.of(
+            "什么", "怎么", "如何", "这个", "那个", "一下", "可以", "是否", "哪些",
+            "请问", "告诉", "介绍", "我们", "你们", "他们", "以及", "还有", "一个",
+            "的", "了", "吗", "呢", "啊", "是", "在", "有", "和", "与", "及", "我",
+            "你", "他", "她", "它", "the", "and", "for", "with", "what", "how");
 
     private final boolean enabled;
     private final String apiKey;
@@ -73,8 +90,15 @@ public class RagService {
     private final int dimension;
     private final int maxResults;
     private final double minScore;
+    private final boolean hybridEnabled;
+    private final int keywordCandidates;
+    private final int rrfK;
     private final StringRedisTemplate redisTemplate;
     private final DistributedJobLock jobLock;
+    private final KbChunkMapper chunkMapper;
+    private final KbDocumentMapper documentMapper;
+    private final MeterRegistry meterRegistry;
+    private final Counter keywordCounter;
 
     private volatile boolean ready;
     private EmbeddingModel embeddingModel;
@@ -96,8 +120,14 @@ public class RagService {
                       @Value("${app.ai.vector-store.dimension:1024}") int dimension,
                       @Value("${app.ai.rag.max-results:4}") int maxResults,
                       @Value("${app.ai.rag.min-score:0.25}") double minScore,
+                      @Value("${app.ai.rag.hybrid-enabled:true}") boolean hybridEnabled,
+                      @Value("${app.ai.rag.keyword-candidates:20}") int keywordCandidates,
+                      @Value("${app.ai.rag.rrf-k:60}") int rrfK,
                       StringRedisTemplate redisTemplate,
-                      DistributedJobLock jobLock) {
+                      DistributedJobLock jobLock,
+                      KbChunkMapper chunkMapper,
+                      KbDocumentMapper documentMapper,
+                      MeterRegistry meterRegistry) {
         this.enabled = enabled;
         this.apiKey = apiKey;
         this.baseUrl = baseUrl;
@@ -112,8 +142,16 @@ public class RagService {
         this.dimension = dimension;
         this.maxResults = maxResults;
         this.minScore = minScore;
+        this.hybridEnabled = hybridEnabled;
+        this.keywordCandidates = Math.max(1, keywordCandidates);
+        this.rrfK = Math.max(1, rrfK);
         this.redisTemplate = redisTemplate;
         this.jobLock = jobLock;
+        this.chunkMapper = chunkMapper;
+        this.documentMapper = documentMapper;
+        this.meterRegistry = meterRegistry;
+        this.keywordCounter = Counter.builder("hellochat.ai.rag.keyword.hits")
+                .register(meterRegistry);
     }
 
     @PostConstruct
@@ -199,52 +237,179 @@ public class RagService {
     }
 
     /**
-     * 仅从用户可访问的知识库中检索；kb_id 使用 pgvector metadata 过滤。
+     * 从用户可访问的知识库做混合检索：pgvector 稠密召回 + MySQL ngram 关键词召回，
+     * 用 RRF 融合后做轻量词面重排。
      */
     public List<AiCitation> searchInKbs(String query, Collection<Long> kbIds, int max) {
         if (!ready || embeddingStore == null || query == null || query.isBlank()
                 || kbIds == null || kbIds.isEmpty()) {
             return List.of();
         }
+        long start = System.nanoTime();
+        String mode = hybridEnabled ? "hybrid" : "dense";
         try {
-            List<String> ids = kbIds.stream().map(String::valueOf).distinct().toList();
-            Filter filter = metadataKey("kb_id").isIn(ids);
-            Embedding queryEmbedding = embeddingModel.embed(query).content();
-            EmbeddingSearchRequest request = EmbeddingSearchRequest.builder()
-                    .queryEmbedding(queryEmbedding)
-                    .maxResults(Math.max(1, max))
-                    .minScore(minScore)
-                    .filter(filter)
-                    .build();
-            EmbeddingSearchResult<TextSegment> result = embeddingStore.search(request);
-            Set<String> seen = new HashSet<>();
-            List<AiCitation> citations = new ArrayList<>();
-            for (EmbeddingMatch<TextSegment> match : result.matches()) {
-                TextSegment segment = match.embedded();
-                if (segment == null || segment.text() == null || segment.text().isBlank()) {
-                    continue;
-                }
-                String chunkId = match.embeddingId();
-                if (chunkId != null && !seen.add(chunkId)) {
-                    continue;
-                }
-                Metadata metadata = segment.metadata();
-                citations.add(new AiCitation(
-                        metadata.getString("document_title") == null
-                                ? "知识库" : metadata.getString("document_title"),
-                        snippet(segment.text()),
-                        match.score(),
-                        parseLong(metadata.getString("document_id")),
-                        parseLong(metadata.getString("kb_id")),
-                        parseInt(metadata.getString("page_no")),
-                        metadata.getString("section_title"),
-                        chunkId));
+            List<Long> ids = kbIds.stream().distinct().toList();
+            int candidateLimit = Math.max(max * 3, 10);
+            List<AiCitation> dense = denseSearch(query, ids, candidateLimit);
+            if (!hybridEnabled) {
+                return dense.stream().limit(max).toList();
             }
-            return citations;
+            List<AiCitation> keyword = keywordSearch(query, ids,
+                    Math.max(keywordCandidates, candidateLimit));
+            return fuseAndRerank(dense, keyword, query, max);
         } catch (Exception ex) {
             log.warn("AI KB search failed: {}", ex.getMessage());
             return List.of();
+        } finally {
+            Timer.builder("hellochat.ai.rag.search")
+                    .tag("mode", mode)
+                    .register(meterRegistry)
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
+    }
+
+    private List<AiCitation> denseSearch(String query, List<Long> kbIds, int limit) {
+        List<String> ids = kbIds.stream().map(String::valueOf).toList();
+        Filter filter = metadataKey("kb_id").isIn(ids);
+        Embedding queryEmbedding = embeddingModel.embed(query).content();
+        EmbeddingSearchRequest request = EmbeddingSearchRequest.builder()
+                .queryEmbedding(queryEmbedding)
+                .maxResults(limit)
+                .minScore(minScore)
+                .filter(filter)
+                .build();
+        EmbeddingSearchResult<TextSegment> result = embeddingStore.search(request);
+        Set<String> seen = new HashSet<>();
+        List<AiCitation> citations = new ArrayList<>();
+        for (EmbeddingMatch<TextSegment> match : result.matches()) {
+            TextSegment segment = match.embedded();
+            if (segment == null || segment.text() == null || segment.text().isBlank()) {
+                continue;
+            }
+            String chunkId = match.embeddingId();
+            if (chunkId != null && !seen.add(chunkId)) {
+                continue;
+            }
+            Metadata metadata = segment.metadata();
+            citations.add(new AiCitation(
+                    metadata.getString("document_title") == null
+                            ? "知识库" : metadata.getString("document_title"),
+                    snippet(segment.text()),
+                    match.score(),
+                    parseLong(metadata.getString("document_id")),
+                    parseLong(metadata.getString("kb_id")),
+                    parseInt(metadata.getString("page_no")),
+                    metadata.getString("section_title"),
+                    chunkId));
+        }
+        return citations;
+    }
+
+    private List<AiCitation> keywordSearch(String query, List<Long> kbIds, int limit) {
+        try {
+            List<KbChunk> chunks = chunkMapper.keywordSearch(kbIds, query, limit);
+            if (chunks == null || chunks.isEmpty()) {
+                return List.of();
+            }
+            keywordCounter.increment(chunks.size());
+            List<Long> documentIds = chunks.stream()
+                    .map(KbChunk::getDocumentId).distinct().toList();
+            Map<Long, String> titles = new HashMap<>();
+            for (KbDocument document : documentMapper.selectBatchIds(documentIds)) {
+                titles.put(document.getId(), document.getTitle());
+            }
+            List<AiCitation> citations = new ArrayList<>();
+            for (KbChunk chunk : chunks) {
+                citations.add(new AiCitation(
+                        titles.getOrDefault(chunk.getDocumentId(), "知识库"),
+                        snippet(chunk.getContent()),
+                        0.0,
+                        chunk.getDocumentId(),
+                        chunk.getKbId(),
+                        chunk.getPageNo(),
+                        chunk.getSectionTitle(),
+                        chunk.getEmbeddingId()));
+            }
+            return citations;
+        } catch (Exception ex) {
+            log.warn("AI KB keyword search failed: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<AiCitation> fuseAndRerank(List<AiCitation> dense, List<AiCitation> keyword,
+                                           String query, int max) {
+        Map<String, RankedHit> merged = new HashMap<>();
+        mergeRanked(merged, dense);
+        mergeRanked(merged, keyword);
+        Set<String> terms = queryTerms(query);
+        List<RankedHit> ranked = new ArrayList<>(merged.values());
+        for (RankedHit hit : ranked) {
+            hit.score += lexicalBonus(terms, hit.citation);
+        }
+        ranked.sort(Comparator.comparingDouble((RankedHit hit) -> hit.score).reversed());
+        return ranked.stream().limit(Math.max(1, max)).map(hit -> new AiCitation(
+                hit.citation.title(),
+                hit.citation.snippet(),
+                hit.score,
+                hit.citation.documentId(),
+                hit.citation.kbId(),
+                hit.citation.pageNo(),
+                hit.citation.sectionTitle(),
+                hit.citation.chunkId())).toList();
+    }
+
+    private void mergeRanked(Map<String, RankedHit> merged, List<AiCitation> citations) {
+        for (int i = 0; i < citations.size(); i++) {
+            AiCitation citation = citations.get(i);
+            String key = citation.chunkId() != null
+                    ? citation.chunkId()
+                    : citation.documentId() + ":" + citation.title() + ":" + citation.snippet();
+            RankedHit hit = merged.computeIfAbsent(key, ignored -> new RankedHit(citation));
+            hit.score += 1.0 / (rrfK + i + 1.0);
+        }
+    }
+
+    private double lexicalBonus(Set<String> terms, AiCitation citation) {
+        if (terms.isEmpty()) {
+            return 0;
+        }
+        String text = (citation.title() == null ? "" : citation.title()) + " "
+                + (citation.sectionTitle() == null ? "" : citation.sectionTitle()) + " "
+                + (citation.snippet() == null ? "" : citation.snippet());
+        String lower = text.toLowerCase();
+        int matches = 0;
+        for (String term : terms) {
+            if (lower.contains(term)) {
+                matches += 1;
+            }
+        }
+        return Math.min(0.02, matches * 0.004);
+    }
+
+    private Set<String> queryTerms(String query) {
+        Set<String> terms = new HashSet<>();
+        Matcher matcher = Pattern.compile("[a-z0-9]{2,}|[\\u4e00-\\u9fff]{2,}",
+                Pattern.CASE_INSENSITIVE).matcher(query == null ? "" : query.toLowerCase());
+        while (matcher.find()) {
+            String part = matcher.group();
+            if (part.matches("[a-z0-9]+")) {
+                if (!STOP_TERMS.contains(part)) {
+                    terms.add(part);
+                }
+                continue;
+            }
+            if (part.length() <= 8 && !STOP_TERMS.contains(part)) {
+                terms.add(part);
+            }
+            for (int i = 0; i < part.length() - 1 && terms.size() < 40; i++) {
+                String bigram = part.substring(i, i + 2);
+                if (!STOP_TERMS.contains(bigram)) {
+                    terms.add(bigram);
+                }
+            }
+        }
+        return terms;
     }
 
     /**
@@ -342,6 +507,15 @@ public class RagService {
             return value == null ? null : Integer.valueOf(value);
         } catch (NumberFormatException ex) {
             return null;
+        }
+    }
+
+    private static final class RankedHit {
+        private final AiCitation citation;
+        private double score;
+
+        private RankedHit(AiCitation citation) {
+            this.citation = citation;
         }
     }
 

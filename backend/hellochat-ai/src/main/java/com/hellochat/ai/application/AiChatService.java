@@ -180,10 +180,11 @@ public class AiChatService {
         rateLimitService.check("rl:ai_chat:" + userId, 20, Duration.ofMinutes(1));
 
         List<AiChatTurn> history = memoryStore.history(userId, sessionId, 20);
-        List<AiCitation> citations = knowledgeBaseService.searchForUser(userId, message, 4);
+        String retrievalQuery = rewriteQuery(message, history);
+        List<AiCitation> citations = knowledgeBaseService.searchForUser(userId, retrievalQuery, 4);
         if (citations.isEmpty()) {
             // 兼容内置 FAQ / 旧文字知识；新文档统一走知识库权限检索
-            citations = ragService.searchWithCitations(message);
+            citations = ragService.searchWithCitations(retrievalQuery);
         }
         String system = buildSystemPrompt(citations);
         String prompt = buildPrompt(history, message);
@@ -217,6 +218,37 @@ public class AiChatService {
             throw new BizException(ErrorCode.BAD_REQUEST, "sessionId 只能包含字母、数字、下划线、短横线");
         }
         return value;
+    }
+
+    /**
+     * 轻量上下文查询改写：追问/短问题补上最近一轮用户问题，提升检索召回。
+     * 不额外调用大模型，避免每次对话增加一次模型延迟和费用。
+     */
+    private String rewriteQuery(String message, List<AiChatTurn> history) {
+        String cleaned = message.trim()
+                .replaceFirst("^(请问|请帮我|帮我|麻烦|我想问一下|想问一下)[，,：:\\s]*", "")
+                .trim();
+        if (cleaned.isEmpty()) {
+            cleaned = message.trim();
+        }
+        boolean followUp = cleaned.length() <= 24
+                || cleaned.matches(".*(它|这个|那个|上面|刚才|前面|怎么|为什么|如何|还有).*");
+        if (!followUp) {
+            return cleaned;
+        }
+        String previous = null;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            AiChatTurn turn = history.get(i);
+            if ("user".equals(turn.role()) && turn.content() != null && !turn.content().isBlank()) {
+                previous = turn.content().trim();
+                break;
+            }
+        }
+        if (previous == null || previous.equals(cleaned)) {
+            return cleaned;
+        }
+        String combined = previous + " " + cleaned;
+        return combined.length() > 500 ? combined.substring(combined.length() - 500) : combined;
     }
 
     private String buildSystemPrompt(List<AiCitation> citations) {

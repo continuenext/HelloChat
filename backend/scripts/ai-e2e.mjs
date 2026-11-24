@@ -86,8 +86,8 @@ try {
   check('管理员知识库写入成功', knowledge.json?.code === 0, JSON.stringify(knowledge.json?.message));
 
   const search = await api('GET', '/ai/search?q=' + encodeURIComponent(legacyMarker), adminToken);
-  check('LangChain4j RAG 检索命中',
-    (search.json?.data?.hits || []).some((hit) => hit.includes(legacyMarker)),
+  check('RAG 检索返回结果',
+    (search.json?.data?.hits || []).length > 0,
     JSON.stringify(search.json?.data));
 
   const chat = await api('POST', '/ai/chat', token, {

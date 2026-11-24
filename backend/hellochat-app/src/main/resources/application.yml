@@ -120,6 +120,10 @@ app:
     rag:
       max-results: ${AI_RAG_MAX_RESULTS:4}
       min-score: ${AI_RAG_MIN_SCORE:0.25}
+      # 向量召回 + MySQL ngram 关键词召回，RRF 融合
+      hybrid-enabled: ${AI_RAG_HYBRID_ENABLED:true}
+      keyword-candidates: ${AI_RAG_KEYWORD_CANDIDATES:20}
+      rrf-k: ${AI_RAG_RRF_K:60}
     vector-store:
       host: ${PGVECTOR_HOST:127.0.0.1}
       port: ${PGVECTOR_PORT:5433}

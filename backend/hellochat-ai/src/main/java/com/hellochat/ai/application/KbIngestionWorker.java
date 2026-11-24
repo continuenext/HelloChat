@@ -9,6 +9,9 @@ import com.hellochat.ai.infrastructure.AiDocumentStorage;
 import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
 import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
 import com.hellochat.ai.infrastructure.mapper.KbIngestJobMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,6 +40,10 @@ public class KbIngestionWorker {
     private final KbDocumentParser parser;
     private final RagService ragService;
     private final int maxAttempts;
+    private final Counter readyCounter;
+    private final Counter failedCounter;
+    private final Counter chunkCounter;
+    private final Timer ingestTimer;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread thread = new Thread(r, "kb-ingest-worker");
         thread.setDaemon(true);
@@ -50,6 +57,7 @@ public class KbIngestionWorker {
                              AiDocumentStorage storage,
                              KbDocumentParser parser,
                              RagService ragService,
+                             MeterRegistry meterRegistry,
                              @Value("${app.ai.kb.max-attempts:3}") int maxAttempts) {
         this.jobMapper = jobMapper;
         this.documentMapper = documentMapper;
@@ -58,6 +66,13 @@ public class KbIngestionWorker {
         this.parser = parser;
         this.ragService = ragService;
         this.maxAttempts = Math.max(1, maxAttempts);
+        this.readyCounter = Counter.builder("hellochat.ai.kb.ingest.documents")
+                .tag("status", "ready").register(meterRegistry);
+        this.failedCounter = Counter.builder("hellochat.ai.kb.ingest.documents")
+                .tag("status", "failed").register(meterRegistry);
+        this.chunkCounter = Counter.builder("hellochat.ai.kb.ingest.chunks")
+                .register(meterRegistry);
+        this.ingestTimer = Timer.builder("hellochat.ai.kb.ingest").register(meterRegistry);
     }
 
     @Scheduled(fixedDelayString = "${app.ai.kb.worker-interval-ms:2000}",
@@ -100,6 +115,7 @@ public class KbIngestionWorker {
             finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
             return;
         }
+        long ingestStarted = System.nanoTime();
         try {
             int version = document.getVersion() == null ? 1 : document.getVersion();
             document.setStatus(KbDocument.STATUS_PROCESSING);
@@ -145,6 +161,8 @@ public class KbIngestionWorker {
             document.setUpdatedAt(LocalDateTime.now());
             documentMapper.updateById(document);
             finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
+            readyCounter.increment();
+            chunkCounter.increment(chunks.size());
             log.info("kb document indexed: documentId={}, chunks={}", document.getId(), chunks.size());
         } catch (Throwable ex) {
             String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
@@ -166,8 +184,12 @@ public class KbIngestionWorker {
                 jobMapper.updateById(job);
             }
             documentMapper.updateById(document);
+            failedCounter.increment();
             log.warn("kb document indexing failed: documentId={}, error={}",
                     document.getId(), error);
+        } finally {
+            ingestTimer.record(java.time.Duration.ofNanos(
+                    System.nanoTime() - ingestStarted));
         }
     }
 
