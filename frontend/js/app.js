@@ -195,6 +195,7 @@
   let listQuery = '';
   let selectedContactId = null;
   let detailOpen = false;
+  let mobileContentOpen = false;
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -323,6 +324,7 @@
     momentDraft = '';
     momentImageUrls = [];
     momentUploading = false;
+    mobileContentOpen = false;
     state.loggedIn = false;
     state.chats = [];
     state.moments = [];
@@ -1154,6 +1156,7 @@
     momentUploading = false;
     state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
+    mobileContentOpen = false;
     startSessionWatchers();
     // AI 历史按用户从后端加载，避免同一浏览器切换账号时看到上一个账号的对话
     local.aiMessages = defaultAiMessages();
@@ -1230,6 +1233,9 @@
     if (view === 'moments') cls += ' mode-moments';
     if (view === 'settings') cls += ' mode-settings';
     if (detailOpen && view === 'chats') cls += ' detail-open';
+    if (mobileContentOpen && (view === 'chats' || view === 'contacts')) {
+      cls += ' mobile-content-open';
+    }
     $('#app').className = cls;
 
     renderRail();
@@ -1491,10 +1497,13 @@
       : '';
     return '<div class="chat-view">' +
       '<header class="chat-head">' +
-        '<div class="who" data-action="toggle-detail">' +
-          avatarHtml(chat, 'sm', chat.type === 'ai') +
-          '<div class="who-text"><div class="who-name">' + esc(chat.name) + '</div>' +
-          '<div class="who-sub">' + esc(subtitleOf(chat)) + '</div></div>' +
+        '<div class="chat-head-left">' +
+          '<button class="icon-btn mobile-back" data-action="mobile-back" aria-label="返回">‹</button>' +
+          '<div class="who" data-action="toggle-detail">' +
+            avatarHtml(chat, 'sm', chat.type === 'ai') +
+            '<div class="who-text"><div class="who-name">' + esc(chat.name) + '</div>' +
+            '<div class="who-sub">' + esc(subtitleOf(chat)) + '</div></div>' +
+          '</div>' +
         '</div>' +
         '<div class="chat-actions">' +
           '<button class="icon-btn" data-action="call" data-mode="voice" title="语音通话（演示）"><svg><use href="#i-phone"/></svg></button>' +
@@ -1684,9 +1693,11 @@
     const friend = selectedContactId
       ? state.contacts.friends.find((item) => String(item.id) === String(selectedContactId))
       : null;
-    const header = '<header class="chat-head"><div class="who">' +
+    const header = '<header class="chat-head"><div class="chat-head-left">' +
+      '<button class="icon-btn mobile-back" data-action="mobile-back" aria-label="返回">‹</button>' +
+      '<div class="who">' +
       '<div class="who-text"><div class="who-name">通讯录</div><div class="who-sub">' +
-      state.contacts.friends.length + ' 位好友 · ' + state.contacts.requests.length + ' 条新申请</div></div></div>' +
+      state.contacts.friends.length + ' 位好友 · ' + state.contacts.requests.length + ' 条新申请</div></div></div></div>' +
       '<div class="chat-actions"><button class="icon-btn" data-action="add-friend" title="添加好友"><svg><use href="#i-user-plus"/></svg></button></div></header>';
 
     if (!friend) {
@@ -3375,8 +3386,13 @@
     if (nextView === 'ai') {
       view = 'chats';
       state.activeChat = 'c_ai';
+      mobileContentOpen = true;
     } else {
       view = nextView;
+      // 手机端点击底部导航时回到列表页；聊天/联系人详情由 openChat/selectContact 打开
+      if (nextView === 'chats' || nextView === 'contacts') {
+        mobileContentOpen = false;
+      }
       if (nextView === 'chats') {
         const current = activeChat();
         if (current && current.type === 'ai') {
@@ -3417,6 +3433,7 @@
     chat.unread = 0;
     view = 'chats';
     detailOpen = false;
+    mobileContentOpen = true;
     render();
     const input = $('#msgInput');
     if (input) input.focus();
@@ -3430,6 +3447,7 @@
   function selectContact(id) {
     selectedContactId = id;
     view = 'contacts';
+    mobileContentOpen = true;
     render();
   }
 
@@ -3741,6 +3759,11 @@
     switch (element.dataset.action) {
       case 'nav':
         go(element.dataset.view);
+        break;
+      case 'mobile-back':
+        mobileContentOpen = false;
+        detailOpen = false;
+        render();
         break;
       case 'open-chat':
         openChat(element.dataset.chat);

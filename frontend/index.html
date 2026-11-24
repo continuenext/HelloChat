@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>HelloChat · 智能即时通讯</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%234f7cff'/%3E%3Ctext x='50' y='70' font-size='58' text-anchor='middle' fill='white' font-family='Arial' font-weight='bold'%3EH%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
@@ -71,7 +71,7 @@
     <p class="login-hint">演示账号：demo001 / demo123456 · 也可注册新账号</p>
     <p class="login-hint" style="margin-top:6px">用户名 3-32 位字母/数字/下划线 · 密码至少 6 位</p>
     <div class="login-foot">
-      <span>MCP</span><i></i><span>知识库 RAG</span><i></i><span>Skills</span><i></i><span>AgentScope Java</span>
+      <span>MCP</span><i></i><span>知识库 RAG</span><i></i><span>Skills</span><i></i><span>Spring AI</span>
     </div>
   </div>
 </div>
@@ -81,31 +81,31 @@
   <aside class="rail">
     <div class="rail-logo" title="HelloChat">H</div>
     <nav class="rail-nav">
-      <button class="rail-btn active" data-action="nav" data-view="chats" title="消息">
+      <button class="rail-btn active" data-action="nav" data-view="chats" data-mobile-label="消息" title="消息">
         <svg><use href="#i-chat"/></svg>
         <span class="rail-dot count hidden" id="chatsDot">0</span>
         <span class="rail-tip">消息</span>
       </button>
-      <button class="rail-btn" data-action="nav" data-view="contacts" title="通讯录">
+      <button class="rail-btn" data-action="nav" data-view="contacts" data-mobile-label="通讯录" title="通讯录">
         <svg><use href="#i-users"/></svg>
         <span class="rail-dot count hidden" id="contactsDot">0</span>
         <span class="rail-tip">通讯录</span>
       </button>
-      <button class="rail-btn" data-action="nav" data-view="moments" title="朋友圈">
+      <button class="rail-btn" data-action="nav" data-view="moments" data-mobile-label="朋友圈" title="朋友圈">
         <svg><use href="#i-compass"/></svg>
         <span class="rail-tip">朋友圈</span>
       </button>
-      <button class="rail-btn" data-action="nav" data-view="ai" title="AI 助手">
+      <button class="rail-btn" data-action="nav" data-view="ai" data-mobile-label="AI" title="AI 助手">
         <svg><use href="#i-spark"/></svg>
         <span class="rail-dot count hidden" id="aiDot">0</span>
         <span class="rail-tip">AI 助手</span>
       </button>
-      <button class="rail-btn" data-action="open-notifications" title="通知">
+      <button class="rail-btn" data-action="open-notifications" data-mobile-label="通知" title="通知">
         <svg><use href="#i-bell"/></svg>
         <span class="rail-dot count hidden" id="notifyDot">0</span>
         <span class="rail-tip">通知</span>
       </button>
-      <button class="rail-btn" data-action="nav" data-view="settings" title="设置">
+      <button class="rail-btn" data-action="nav" data-view="settings" data-mobile-label="我的" title="设置">
         <svg><use href="#i-settings"/></svg>
         <span class="rail-tip">设置</span>
       </button>
