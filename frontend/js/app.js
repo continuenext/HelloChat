@@ -154,6 +154,57 @@
 
   let local = loadLocal();
 
+  const DELETED_MESSAGES_KEY = 'hellochat_deleted_messages_v1';
+  let deletedMessages = loadDeletedMessages();
+
+  function loadDeletedMessages() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(DELETED_MESSAGES_KEY) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveDeletedMessages() {
+    try {
+      localStorage.setItem(DELETED_MESSAGES_KEY, JSON.stringify(deletedMessages));
+    } catch (e) { /* ignore */ }
+  }
+
+  function messageStorageBucket(chat) {
+    const conversation = chat.serverId || chat.id || 'unknown';
+    return String((state.me && state.me.id) || 'anon') + ':' + conversation;
+  }
+
+  function messageKey(message) {
+    if (!message) return '';
+    return String(message.serverMsgId || message.id || '');
+  }
+
+  function isMessageDeleted(chat, message) {
+    const bucket = deletedMessages[messageStorageBucket(chat)];
+    return Boolean(bucket && bucket.includes(messageKey(message)));
+  }
+
+  function filterDeletedMessages(chat, messages) {
+    return (messages || []).filter((message) => !isMessageDeleted(chat, message));
+  }
+
+  function markMessageDeleted(chat, message) {
+    const key = messageKey(message);
+    if (!key) return;
+    const bucketKey = messageStorageBucket(chat);
+    const bucket = Array.isArray(deletedMessages[bucketKey])
+      ? deletedMessages[bucketKey] : [];
+    if (!bucket.includes(key)) {
+      bucket.push(key);
+      if (bucket.length > 2000) bucket.splice(0, bucket.length - 2000);
+      deletedMessages[bucketKey] = bucket;
+      saveDeletedMessages();
+    }
+  }
+
   function saveLocal() {
     try {
       localStorage.setItem(LOCAL_KEY, JSON.stringify({
@@ -221,6 +272,9 @@
   let tokenRefreshTimer = null;
   let lastRevalidateAt = 0;
   let sessionClosing = false;
+  const messageSelection = { active: false, chatId: null, keys: new Set() };
+  let messageLongPressState = null;
+  let suppressMessageClickUntil = 0;
 
   /* ---------------- 会话生命周期 ---------------- */
   function markActivity() {
@@ -322,6 +376,7 @@
     wsEverConnected = false;
     messageCache.clear();
     groupCache.clear();
+    resetMessageSelection();
     notifyUnread = 0;
     notifications = [];
     momentsLoaded = false;
@@ -852,7 +907,7 @@
       }
 
       if (incoming.length) {
-        chat.messages = mergeMessages(cached, incoming);
+        chat.messages = filterDeletedMessages(chat, mergeMessages(cached, incoming));
         messageCache.set(chat.serverId, chat.messages);
         const last = chat.messages[chat.messages.length - 1];
         if (last) {
@@ -1014,6 +1069,7 @@
     message.id = 'm_' + frame.serverMsgId;
     message.seq = Number(frame.seq);
     message.status = '已发送';
+    message.createdAt = frame.createdAt || message.createdAt;
     message.time = formatTime(frame.createdAt) || message.time;
     if (frame.extra) {
       const extra = parseMessageExtra(frame.extra);
@@ -1052,6 +1108,11 @@
       extra: frame.extra,
       createdAt: frame.createdAt
     });
+    if (isMessageDeleted(chat, message)) {
+      chat.lastSeq = Math.max(chat.lastSeq || 0, message.seq);
+      if (isActiveChat(chat.id)) markChatRead(chat);
+      return;
+    }
     const exists = chat.messages.some((item) =>
       item.serverMsgId === message.serverMsgId ||
       (message.clientMsgId && item.clientMsgId === message.clientMsgId));
@@ -1430,6 +1491,7 @@
       main.innerHTML = chatViewHtml();
       const box = $('#messages');
       if (box) box.scrollTop = box.scrollHeight;
+      if (messageSelection.active) syncMessageSelectionUi();
     } else if (view === 'contacts') {
       main.innerHTML = contactsViewHtml();
     } else if (view === 'moments') {
@@ -1498,10 +1560,12 @@
       return '<div class="empty"><div class="empty-icon">💬</div>暂无会话</div>';
     }
     const mute = groupMuteState(chat);
+    const selecting = messageSelection.active && messageSelection.chatId === chat.id;
+    const selectedCount = selecting ? messageSelection.keys.size : 0;
     const mentionTool = chat.type === 'group'
       ? '<button class="tool-btn mention-tool" data-action="open-mention" title="提醒群成员">@</button>'
       : '';
-    return '<div class="chat-view">' +
+    return '<div class="chat-view' + (selecting ? ' selecting' : '') + '">' +
       '<header class="chat-head">' +
         '<div class="chat-head-left">' +
           '<button class="icon-btn mobile-back" data-action="mobile-back" aria-label="返回">‹</button>' +
@@ -1517,7 +1581,15 @@
           '<button class="icon-btn" data-action="toggle-detail" title="聊天信息"><svg><use href="#i-more"/></svg></button>' +
         '</div>' +
       '</header>' +
-      '<div class="messages" id="messages">' + messagesHtml(chat) + '</div>' +
+      '<div class="messages' + (selecting ? ' selecting' : '') + '" id="messages">' + messagesHtml(chat) + '</div>' +
+      '<div class="msg-select-bar">' +
+        '<button type="button" class="btn-soft" data-action="select-cancel">取消</button>' +
+        '<span class="msg-select-count" id="msgSelectCount">已选择 ' + selectedCount + ' 条</span>' +
+        '<button type="button" class="btn-soft" data-action="select-copy"' +
+          (selectedCount ? '' : ' disabled') + '>复制</button>' +
+        '<button type="button" class="btn-soft danger" data-action="select-delete"' +
+          (selectedCount ? '' : ' disabled') + '>删除</button>' +
+      '</div>' +
       '<div class="composer">' +
         '<div class="composer-tools">' +
           '<button class="tool-btn" data-action="tool-emoji" title="表情">🙂</button>' +
@@ -1540,7 +1612,7 @@
   }
 
   function messagesHtml(chat) {
-    const list = [...(chat.messages || [])].sort((a, b) => {
+    const list = [...filterDeletedMessages(chat, chat.messages || [])].sort((a, b) => {
       const sa = a.seq == null ? Number.MAX_SAFE_INTEGER : Number(a.seq);
       const sb = b.seq == null ? Number.MAX_SAFE_INTEGER : Number(b.seq);
       return sa - sb;
@@ -1565,6 +1637,9 @@
     }
     const sender = senderEntity(chat, message);
     const showSender = chat.type === 'group' && !message.self;
+    const key = messageKey(message);
+    const selected = messageSelection.active
+      && messageSelection.chatId === chat.id && messageSelection.keys.has(key);
     const actions = message.serverMsgId
       ? '<button type="button" class="msg-more" data-action="message-actions" ' +
         'data-chat="' + chat.id + '" data-msg="' + esc(message.serverMsgId) + '" title="消息操作">⋯</button>'
@@ -1573,7 +1648,8 @@
       ? '<div class="msg-avatar-wrap"><span class="msg-self-name">' + esc(sender.name) + '</span>' +
         avatarHtml(sender) + '</div>'
       : avatarHtml(sender);
-    return '<div class="msg-row ' + (message.self ? 'self' : '') + '"' +
+    return '<div class="msg-row ' + (message.self ? 'self' : '') + (selected ? ' selected' : '') + '"' +
+      ' data-chat="' + chat.id + '" data-msg-key="' + esc(key) + '"' +
       (message.serverMsgId ? ' id="m_' + esc(message.serverMsgId) + '"' : '') + '>' +
       avatar +
       '<div class="bubble-wrap">' +
@@ -2604,33 +2680,300 @@
     return '[' + (message.type || '消息') + ']';
   }
 
+  function findMessageByKey(chat, key) {
+    return (chat.messages || []).find((item) => messageKey(item) === String(key)) || null;
+  }
+
   function canRecall(message) {
+    if (!message || !message.self || message.recalled || !message.serverMsgId
+        || !message.createdAt) return false;
+    if (message.type === 'redpacket') return false;
+    const created = parseServerTime(message.createdAt);
+    return created != null && Date.now() - created.getTime() <= 120000;
+  }
+
+  function isRecallExpired(message) {
     if (!message || !message.self || message.recalled || !message.createdAt) return false;
     if (message.type === 'redpacket') return false;
-    const created = Date.parse(message.createdAt);
-    return Number.isFinite(created) && Date.now() - created <= 120000;
+    const created = parseServerTime(message.createdAt);
+    return created != null && Date.now() - created.getTime() > 120000;
+  }
+
+  function messageCopyText(message) {
+    if (!message || message.recalled) return '';
+    if (message.type === 'text') return message.text || '';
+    return '';
+  }
+
+  async function copyTextToClipboard(text) {
+    if (!text) return false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* use fallback */ }
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      area.style.top = '0';
+      document.body.appendChild(area);
+      area.select();
+      area.setSelectionRange(0, area.value.length);
+      const copied = document.execCommand('copy');
+      area.remove();
+      return copied;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function messageActionButton(action, icon, label, chat, key, extraClass) {
+    return '<button type="button" class="msg-action-item' + (extraClass ? ' ' + extraClass : '') +
+      '" data-action="' + action + '" data-chat="' + chat.id +
+      '" data-msg="' + esc(key) + '">' +
+      '<span class="msg-action-icon">' + icon + '</span><span>' + label + '</span></button>';
   }
 
   function openMessageActions(chatId, messageId) {
     const chat = findChatById(chatId);
-    const message = chat && findServerMessage(chat, messageId);
+    const message = chat && findMessageByKey(chat, messageId);
     if (!chat || !message) return;
-    const quoteButton = !message.recalled
-      ? '<button class="btn-soft" data-action="quote-message" data-chat="' + chat.id +
-        '" data-msg="' + esc(message.serverMsgId) + '">引用</button>'
-      : '';
-    const forwardButton = !message.recalled && message.type !== 'redpacket'
-      ? '<button class="btn-soft" data-action="forward-message" data-chat="' + chat.id +
-        '" data-msg="' + esc(message.serverMsgId) + '">转发</button>'
-      : '';
-    const recallButton = canRecall(message)
-      ? '<button class="btn-soft danger" data-action="recall-message" data-chat="' + chat.id +
-        '" data-msg="' + esc(message.serverMsgId) + '">撤回</button>'
-      : '';
+    const key = messageKey(message);
+    const actions = [];
+    if (canRecall(message)) {
+      actions.push(messageActionButton('recall-message', '↩️', '撤回', chat, key, 'danger'));
+    }
+    if (chat.server && message.serverMsgId && !message.recalled) {
+      actions.push(messageActionButton('quote-message', '💬', '引用', chat, key));
+      if (message.type !== 'redpacket') {
+        actions.push(messageActionButton('forward-message', '↗️', '转发', chat, key));
+      }
+    }
+    if (messageCopyText(message)) {
+      actions.push(messageActionButton('copy-message', '📋', '复制', chat, key));
+    }
+    actions.push(messageActionButton('delete-message', '🗑️', '删除', chat, key, 'danger'));
+    actions.push(messageActionButton('message-multi-select', '☑️', '多选', chat, key));
+    const expiredHint = isRecallExpired(message)
+      ? '<div class="message-action-hint">超过 2 分钟的消息不能撤回</div>' : '';
     openModal('<h3>消息操作</h3>' +
-      '<div class="message-preview">' + esc(messagePreviewText(message).slice(0, 120)) + '</div>' +
-      '<div class="modal-actions message-actions">' + quoteButton + forwardButton + recallButton +
-      '<button class="btn-soft" data-action="modal-close">取消</button></div>');
+      '<div class="message-preview">' +
+        esc(message.recalled ? '消息已撤回' : messagePreviewText(message).slice(0, 120)) +
+      '</div>' + expiredHint +
+      '<div class="msg-action-grid">' + actions.join('') + '</div>' +
+      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button></div>');
+  }
+
+  function resetMessageSelection() {
+    messageSelection.active = false;
+    messageSelection.chatId = null;
+    messageSelection.keys.clear();
+    const view = $('#mainPanel .chat-view');
+    if (view) view.classList.remove('selecting');
+    const box = $('#messages');
+    if (box) box.classList.remove('selecting');
+    $$('.msg-row.selected').forEach((row) => row.classList.remove('selected'));
+  }
+
+  function syncMessageSelectionUi() {
+    const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
+    const view = $('#mainPanel .chat-view');
+    if (!messageSelection.active || !chat || !view) {
+      if (view) view.classList.remove('selecting');
+      const box = $('#messages');
+      if (box) box.classList.remove('selecting');
+      return;
+    }
+    view.classList.add('selecting');
+    const box = $('#messages');
+    if (box) {
+      box.classList.add('selecting');
+      $$('.msg-row[data-msg-key]', box).forEach((row) => {
+        row.classList.toggle('selected', messageSelection.keys.has(row.dataset.msgKey));
+      });
+    }
+    const count = $('#msgSelectCount');
+    if (count) count.textContent = '已选择 ' + messageSelection.keys.size + ' 条';
+    $$('.msg-select-bar [data-action="select-copy"], .msg-select-bar [data-action="select-delete"]')
+      .forEach((button) => { button.disabled = messageSelection.keys.size === 0; });
+  }
+
+  function enterMessageSelection(chatId, key) {
+    const chat = findChatById(chatId);
+    if (!chat) return;
+    closeModal();
+    messageSelection.active = true;
+    messageSelection.chatId = chat.id;
+    messageSelection.keys.clear();
+    if (key) messageSelection.keys.add(String(key));
+    syncMessageSelectionUi();
+  }
+
+  function toggleMessageSelection(chatId, key) {
+    if (!messageSelection.active || messageSelection.chatId !== chatId) {
+      enterMessageSelection(chatId, key);
+      return;
+    }
+    const value = String(key);
+    if (messageSelection.keys.has(value)) messageSelection.keys.delete(value);
+    else messageSelection.keys.add(value);
+    syncMessageSelectionUi();
+  }
+
+  function selectedMessages() {
+    const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
+    if (!chat) return [];
+    return [...messageSelection.keys]
+      .map((key) => findMessageByKey(chat, key))
+      .filter(Boolean);
+  }
+
+  async function copyMessage(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findMessageByKey(chat, messageId);
+    if (!chat || !message) return;
+    closeModal();
+    const text = messageCopyText(message);
+    if (!text) {
+      toast('这条消息没有可复制的文本');
+      return;
+    }
+    const copied = await copyTextToClipboard(text);
+    toast(copied ? '已复制' : '复制失败，请手动选择文本');
+  }
+
+  function refreshLocalChatPreview(chat) {
+    const visible = filterDeletedMessages(chat, chat.messages || []);
+    const last = visible[visible.length - 1];
+    if (last) {
+      chat.serverPreview = last.recalled
+        ? '[消息已撤回]'
+        : (last.self ? '我: ' : '') + messagePreviewText(last);
+      chat.lastTime = last.time || chat.lastTime;
+    } else {
+      chat.serverPreview = '暂无消息';
+      chat.lastTime = '';
+    }
+  }
+
+  function deleteMessagesLocally(chat, messages) {
+    if (!chat || !messages.length) return;
+    const keys = new Set(messages.map((message) => messageKey(message)));
+    if (chat.server && chat.serverId) {
+      messages.forEach((message) => {
+        if (message.serverMsgId) markMessageDeleted(chat, message);
+      });
+      chat.messages = (chat.messages || []).filter((message) => !keys.has(messageKey(message)));
+      messageCache.set(chat.serverId, chat.messages);
+    } else {
+      chat.messages = (chat.messages || []).filter((message) => !keys.has(messageKey(message)));
+      local.aiMessages = chat.messages;
+      saveLocal();
+    }
+    refreshLocalChatPreview(chat);
+  }
+
+  function deleteMessage(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findMessageByKey(chat, messageId);
+    if (!chat || !message) return;
+    if (!confirm('删除这条消息？仅影响当前设备的聊天记录')) return;
+    closeModal();
+    deleteMessagesLocally(chat, [message]);
+    refreshMessages();
+    renderListContent();
+    toast('消息已删除');
+  }
+
+  async function copySelectedMessages() {
+    const messages = selectedMessages();
+    const text = messages.map(messageCopyText).filter(Boolean).join('\n');
+    if (!text) {
+      toast('选中的消息没有可复制的文本');
+      return;
+    }
+    const copied = await copyTextToClipboard(text);
+    toast(copied ? '已复制 ' + messages.length + ' 条消息' : '复制失败，请手动选择文本');
+  }
+
+  function deleteSelectedMessages() {
+    const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
+    const messages = selectedMessages();
+    if (!chat || !messages.length) {
+      toast('请先选择消息');
+      return;
+    }
+    if (!confirm('删除选中的 ' + messages.length + ' 条消息？仅影响当前设备的聊天记录')) return;
+    deleteMessagesLocally(chat, messages);
+    resetMessageSelection();
+    refreshMessages();
+    renderListContent();
+    toast('已删除 ' + messages.length + ' 条消息');
+  }
+
+  function handleMessagePointerDown(event) {
+    if (messageSelection.active) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const row = event.target.closest ? event.target.closest('#messages .msg-row[data-msg-key]') : null;
+    if (!row) return;
+    clearMessageLongPress();
+    const state = {
+      row,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      triggered: false,
+      timer: null,
+      guard: null
+    };
+    state.timer = setTimeout(() => {
+      if (messageLongPressState !== state) return;
+      state.triggered = true;
+      state.timer = null;
+      // 手指还按着时先吞掉释放产生的 click，避免点穿到弹窗遮罩
+      suppressMessageClickUntil = Number.MAX_SAFE_INTEGER;
+      state.guard = setTimeout(() => {
+        if (messageLongPressState === state) {
+          messageLongPressState = null;
+          suppressMessageClickUntil = Date.now() + 350;
+        }
+      }, 10000);
+      if (navigator.vibrate) navigator.vibrate(12);
+      openMessageActions(row.dataset.chat, row.dataset.msgKey);
+    }, 520);
+    messageLongPressState = state;
+  }
+
+  function handleMessagePointerMove(event) {
+    const state = messageLongPressState;
+    if (!state || (event.pointerId != null && state.pointerId != null
+        && event.pointerId !== state.pointerId)) return;
+    if (Math.abs(event.clientX - state.startX) > 10
+        || Math.abs(event.clientY - state.startY) > 10) {
+      clearMessageLongPress();
+    }
+  }
+
+  function clearMessageLongPress() {
+    const state = messageLongPressState;
+    if (!state) return;
+    if (state.timer) clearTimeout(state.timer);
+    if (state.guard) clearTimeout(state.guard);
+    if (state.triggered) suppressMessageClickUntil = Date.now() + 350;
+    messageLongPressState = null;
+  }
+
+  function handleMessageContextMenu(event) {
+    const row = event.target.closest ? event.target.closest('#messages .msg-row[data-msg-key]') : null;
+    if (!row) return;
+    event.preventDefault();
+    clearMessageLongPress();
+    if (messageSelection.active) return;
+    openMessageActions(row.dataset.chat, row.dataset.msgKey);
   }
 
   function quoteMessage(chatId, messageId) {
@@ -3940,6 +4283,7 @@
 
   /* ---------------- 找好友 / 跳转 ---------------- */
   function go(nextView) {
+    resetMessageSelection();
     if (nextView === 'ai') {
       view = 'chats';
       state.activeChat = 'c_ai';
@@ -3982,6 +4326,7 @@
   function openChat(id) {
     const chat = state.chats.find((item) => item.id === id);
     if (!chat) return;
+    resetMessageSelection();
     state.activeChat = id;
     chat.unread = 0;
     view = 'chats';
@@ -4365,9 +4710,22 @@
   function handleClick(event) {
     const target = event.target;
 
+    if (Date.now() < suppressMessageClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (target.id === 'modalRoot') {
       closeModal();
       return;
+    }
+    if (messageSelection.active) {
+      const selectedRow = target.closest('#messages .msg-row[data-msg-key]');
+      if (selectedRow) {
+        event.preventDefault();
+        toggleMessageSelection(selectedRow.dataset.chat, selectedRow.dataset.msgKey);
+        return;
+      }
     }
     if (emojiOpen && !target.closest('#emojiPop') && !target.closest('[data-action="tool-emoji"]')) {
       emojiOpen = false;
@@ -4382,6 +4740,10 @@
         go(element.dataset.view);
         break;
       case 'mobile-back':
+        if (messageSelection.active) {
+          resetMessageSelection();
+          break;
+        }
         mobileContentOpen = false;
         detailOpen = false;
         render();
@@ -4428,6 +4790,24 @@
         break;
       case 'recall-message':
         recallMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'copy-message':
+        copyMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'delete-message':
+        deleteMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'message-multi-select':
+        enterMessageSelection(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'select-cancel':
+        resetMessageSelection();
+        break;
+      case 'select-copy':
+        copySelectedMessages();
+        break;
+      case 'select-delete':
+        deleteSelectedMessages();
         break;
       case 'jump-quote':
         jumpToMessage(element.dataset.msg);
@@ -4822,12 +5202,18 @@
     }
     if (event.key === 'Escape') {
       if (!$('#modalRoot').classList.contains('hidden')) closeModal();
+      else if (messageSelection.active) resetMessageSelection();
       if (!$('#callRoot').classList.contains('hidden')) closeCall();
     }
   }
 
   /* ---------------- 初始化 ---------------- */
   document.addEventListener('click', handleClick);
+  document.addEventListener('pointerdown', handleMessagePointerDown, { passive: true });
+  document.addEventListener('pointermove', handleMessagePointerMove, { passive: true });
+  document.addEventListener('pointerup', clearMessageLongPress, { passive: true });
+  document.addEventListener('pointercancel', clearMessageLongPress, { passive: true });
+  document.addEventListener('contextmenu', handleMessageContextMenu);
   document.addEventListener('submit', handleSubmit);
   document.addEventListener('input', handleInput);
   document.addEventListener('change', handleChange);
