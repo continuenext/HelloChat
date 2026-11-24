@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动本地开发基础设施：MySQL / Redis / MinIO
+# 启动本地开发基础设施：MySQL / Redis / MinIO / pgvector
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,3 +24,4 @@ echo
 echo "MySQL   : 127.0.0.1:3307  (db=hellochat, user=hellochat, password=hellochat123)"
 echo "Redis   : 127.0.0.1:6379"
 echo "MinIO   : http://127.0.0.1:9005  (console http://127.0.0.1:9006, user=hellochat)"
+echo "pgvector: 127.0.0.1:5433  (db=hellochat_ai, user=hellochat)"

@@ -131,6 +131,86 @@
     return result.json ? result.json.data : null;
   }
 
+  async function streamRequest(path, body, onEvent, options = {}) {
+    const auth = options.auth !== false;
+    const retry = options.retry !== false;
+    const headers = Object.assign({}, options.headers || {}, {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream'
+    });
+    if (auth) headers.Authorization = 'Bearer ' + await ensureToken();
+
+    let res;
+    try {
+      res = await fetch(BASE + path, {
+        method: options.method || 'POST',
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: options.signal
+      });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      const err = new Error('网络异常，请检查连接');
+      err.cause = e;
+      throw err;
+    }
+
+    if (res.status === 401 && auth && retry) {
+      try {
+        await refresh();
+        return streamRequest(path, body, onEvent, Object.assign({}, options, { retry: false }));
+      } catch (e) {
+        clear();
+        throw e instanceof AuthError ? e : new AuthError();
+      }
+    }
+
+    if (!res.ok) {
+      let payload = null;
+      try { payload = await res.json(); } catch (e) { /* ignore */ }
+      if (res.status === 401) clear();
+      const err = new Error((payload && payload.message) || ('请求失败 HTTP ' + res.status));
+      err.status = res.status;
+      err.code = payload ? payload.code : undefined;
+      throw err;
+    }
+    if (!res.body) {
+      throw new Error('当前浏览器不支持流式响应');
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const dispatch = (block) => {
+      let event = 'message';
+      const dataLines = [];
+      block.split(/\r?\n/).forEach((line) => {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+      });
+      if (!dataLines.length) return;
+      const raw = dataLines.join('\n');
+      let payload = raw;
+      try { payload = JSON.parse(raw); } catch (e) { /* plain text event */ }
+      onEvent(event, payload);
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      buffer = buffer.replace(/\r\n/g, '\n');
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (block.trim()) dispatch(block);
+        boundary = buffer.indexOf('\n\n');
+      }
+      if (done) break;
+    }
+    if (buffer.trim()) dispatch(buffer);
+  }
+
   async function login(account, password) {
     const data = await request('/auth/login', {
       method: 'POST', body: { account, password }, auth: false
@@ -169,6 +249,7 @@
 
   window.HCApi = {
     request,
+    streamRequest,
     login,
     register,
     logout,

@@ -41,6 +41,29 @@ services:
       retries: 20
     mem_limit: 192m
 
+  # AI 知识库向量存储：仅监听本机，不对外暴露
+  pgvector:
+    # PostgreSQL 15 + pgvector，固定 digest 防止 latest 漂移
+    image: ankane/pgvector@sha256:956744bd14e9cbdf639c61c2a2a7c7c2c48a9c8cdd42f7de4ac034f4e96b90f8
+    container_name: hellochat-pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hellochat_ai
+      POSTGRES_USER: hellochat
+      POSTGRES_PASSWORD: hellochat123
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - hellochat-pgvector-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hellochat -d hellochat_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    mem_limit: 256m
+
   minio:
     image: minio/minio:RELEASE.2024-05-28T17-19-04Z
     container_name: hellochat-minio
@@ -66,3 +89,4 @@ volumes:
   hellochat-mysql-data:
   hellochat-redis-data:
   hellochat-minio-data:
+  hellochat-pgvector-data:

@@ -5,6 +5,7 @@
  */
 const BASE = process.env.BASE || 'http://127.0.0.1:8080';
 const REQUIRE_MODEL = process.env.REQUIRE_MODEL === '1';
+const REQUIRE_MCP = process.env.REQUIRE_MCP === '1';
 let pass = 0;
 let fail = 0;
 const ok = (n) => { pass += 1; console.log('PASS  ' + n); };
@@ -20,6 +21,39 @@ async function api(method, path, token, body) {
   return { status: res.status, json: await res.json().catch(() => null) };
 }
 
+async function streamChat(token, message) {
+  const res = await fetch(BASE + '/api/v1/ai/chat/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      Authorization: 'Bearer ' + token
+    },
+    body: JSON.stringify({ sessionId: 'stream-e2e', message })
+  });
+  if (!res.ok) {
+    return { events: [], text: '', status: res.status };
+  }
+  const raw = await res.text();
+  const events = [];
+  let text = '';
+  for (const block of raw.replace(/\r\n/g, '\n').split('\n\n')) {
+    if (!block.trim()) continue;
+    let event = 'message';
+    const data = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) event = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+    }
+    if (!data.length) continue;
+    events.push(event);
+    if (event === 'delta') {
+      try { text += JSON.parse(data.join('\n')).content || ''; } catch (e) { /* ignore */ }
+    }
+  }
+  return { events, text, status: res.status };
+}
+
 const suffix = Date.now();
 const registered = await api('POST', '/auth/register', null,
   { username: 'ai_e2e_' + suffix, password: 'aipass123', nickname: 'AIE2E' });
@@ -29,6 +63,10 @@ try {
   const status = await api('GET', '/ai/status', token);
   check('AI 状态可用', status.json?.data?.enabled === true, JSON.stringify(status.json?.data));
   check('RAG 已就绪', status.json?.data?.ragReady === true, JSON.stringify(status.json?.data));
+  check('向量库为 pgvector', status.json?.data?.vectorStore === 'pgvector',
+    JSON.stringify(status.json?.data?.vectorStore));
+  check('MCP 至少加载 2 个工具', (status.json?.data?.mcpTools || []).length >= 2,
+    JSON.stringify(status.json?.data?.mcpTools));
 
   const knowledge = await api('POST', '/ai/knowledge', token, {
     title: '测试知识', content: 'HelloChat 红包使用 Redis Lua 原子领取，不会超发。'
@@ -45,11 +83,27 @@ try {
   });
   check('AI 对话返回非空', chat.json?.code === 0 && Boolean(chat.json?.data?.answer),
     JSON.stringify(chat.json?.data));
+  check('回答带知识库引用', (chat.json?.data?.citations || []).length > 0,
+    JSON.stringify(chat.json?.data?.citations));
   if (REQUIRE_MODEL) {
     check('真实模型调用成功', chat.json?.data?.modelAvailable === true,
       JSON.stringify(chat.json?.data));
   } else if (chat.json?.data?.modelAvailable === false) {
     console.log('WARN  当前模型不可用，已返回降级提示');
+  }
+
+  const stream = await streamChat(token, '用一句话介绍 HelloChat');
+  check('SSE 包含 meta/delta/done',
+    stream.events.includes('meta') && stream.events.includes('delta') && stream.events.includes('done'),
+    JSON.stringify(stream.events));
+  check('SSE 增量文本非空', stream.text.trim().length > 0, stream.text.slice(0, 120));
+
+  if (REQUIRE_MCP) {
+    const calc = await api('POST', '/ai/chat', token, {
+      sessionId: 'mcp', message: '请调用 MCP 计算器工具计算 (12345*6789)+42，只回答最终数字'
+    });
+    check('MCP 工具调用成功', (calc.json?.data?.answer || '').includes('83810247'),
+      calc.json?.data?.answer);
   }
 
   const history = await api('GET', '/ai/history?sessionId=e2e', token);

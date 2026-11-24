@@ -25,6 +25,12 @@ if [ ! -f "$JAR" ]; then
   mvn -DskipTests package
 fi
 
+# 本地 MCP 工具服务依赖（仅首次/缺失时安装）
+if [ ! -d mcp-server/node_modules ]; then
+  echo "安装 MCP 工具服务依赖..."
+  npm ci --prefix mcp-server --omit=dev
+fi
+
 JAVA_BIN="${JAVA_HOME:-/opt/jdk21}/bin/java"
 nohup "$JAVA_BIN" -Xms128m -Xmx512m -jar "$JAR" > logs/app.log 2>&1 &
 echo $! > "$PID_FILE"

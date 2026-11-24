@@ -38,6 +38,23 @@ spring:
         options:
           model: ${AI_CHAT_MODEL:deepseek-chat}
           temperature: 0.6
+    mcp:
+      client:
+        enabled: ${AI_MCP_ENABLED:true}
+        name: hellochat-mcp-client
+        version: 1.0.0
+        request-timeout: 20s
+        type: SYNC
+        toolcallback:
+          enabled: true
+        stdio:
+          connections:
+            hellochat-tools:
+              command: ${MCP_NODE_COMMAND:node}
+              args:
+                - ${MCP_SERVER_SCRIPT:mcp-server/server.mjs}
+              env:
+                MCP_WIKI_LANG: zh
   jackson:
     default-property-inclusion: non_null
   servlet:
@@ -94,6 +111,21 @@ app:
     embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
     memory-ttl-seconds: ${AI_MEMORY_TTL_SECONDS:604800}
     docs-pattern: ${AI_DOCS_PATTERN:classpath*:ai-docs/*.md}
+    rag:
+      max-results: ${AI_RAG_MAX_RESULTS:4}
+      min-score: ${AI_RAG_MIN_SCORE:0.25}
+    vector-store:
+      host: ${PGVECTOR_HOST:127.0.0.1}
+      port: ${PGVECTOR_PORT:5433}
+      database: ${PGVECTOR_DATABASE:hellochat_ai}
+      user: ${PGVECTOR_USER:hellochat}
+      password: ${PGVECTOR_PASSWORD:hellochat123}
+      table: ${PGVECTOR_TABLE:hc_ai_embedding}
+      # 必须与 embedding 模型维度一致；text-embedding-v4 默认 1024
+      dimension: ${PGVECTOR_DIMENSION:1024}
+    mcp:
+      # 只放行本地 MCP 服务的无副作用工具
+      allowed-tools: ${AI_MCP_ALLOWED_TOOLS:clock_now,calculator,server_stats}
   minio:
     endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9005}
     access-key: ${MINIO_ACCESS_KEY:hellochat}

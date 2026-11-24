@@ -1,0 +1,14 @@
+{
+  "name": "hellochat-mcp-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HelloChat 本地 MCP 工具服务：只暴露无副作用的只读工具",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  }
+}

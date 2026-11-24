@@ -1401,9 +1401,24 @@
     '</div>';
   }
 
+  function citationHtml(citations) {
+    if (!citations || !citations.length) return '';
+    return '<div class="ai-citations"><div class="ai-citations-title">参考资料</div>' +
+      citations.map((citation, index) =>
+        '<div class="ai-citation" title="' + esc(citation.snippet || '') + '">' +
+          '<span class="ai-citation-index">' + (index + 1) + '</span>' +
+          '<span class="ai-citation-title">' + esc(citation.title || '知识库') + '</span>' +
+        '</div>').join('') + '</div>';
+  }
+
   function bubbleHtml(chat, message) {
     if (message.type === 'text') {
-      return '<div class="bubble">' + esc(message.text).replace(/\n/g, '<br>') + '</div>';
+      if (message.thinking) {
+        return '<div class="bubble ai-thinking">正在思考' +
+          '<span class="typing"><span></span><span></span><span></span></span></div>';
+      }
+      return '<div class="bubble">' + esc(message.text).replace(/\n/g, '<br>') +
+        citationHtml(message.citations) + '</div>';
     }
     if (message.type === 'image') {
       if (message.imageUrl) {
@@ -1853,23 +1868,32 @@
 
   async function sendAiMessage(chat, text) {
     local.aiMessages.push({ id: uid('ai'), self: true, type: 'text', text, time: timeNow() });
+    const assistant = {
+      id: uid('ai'), self: false, type: 'text', text: '', time: timeNow(),
+      thinking: true, streaming: true, citations: []
+    };
+    local.aiMessages.push(assistant);
     saveLocal();
     refreshMessages();
     renderListContent();
-    setTimeout(() => {
-      if (isActiveChat(chat.id)) showTyping(chat);
-    }, 200);
-    try {
-      const response = await window.HCApi.request('/ai/chat', {
-        method: 'POST',
-        body: { sessionId: 'default', message: text }
-      });
-      removeTyping();
-      local.aiMessages.push({
-        id: uid('ai'), self: false, type: 'text',
-        text: response.answer || 'AI 没有返回内容',
-        time: timeNow()
-      });
+
+    let timer = null;
+    let received = false;
+    let streamError = '';
+    const scheduleRender = () => {
+      if (timer || !isActiveChat(chat.id)) return;
+      timer = setTimeout(() => {
+        timer = null;
+        refreshMessages();
+      }, 60);
+    };
+    const finish = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      assistant.streaming = false;
+      assistant.thinking = false;
       saveLocal();
       if (isActiveChat(chat.id)) {
         refreshMessages();
@@ -1878,18 +1902,57 @@
         chat.unread = (chat.unread || 0) + 1;
         renderListContent();
       }
-    } catch (e) {
-      removeTyping();
-      local.aiMessages.push({
-        id: uid('ai'), self: false, type: 'text',
-        text: 'AI 请求失败：' + (e.message || '请稍后重试'),
-        time: timeNow()
+    };
+
+    try {
+      await window.HCApi.streamRequest('/ai/chat/stream', {
+        sessionId: 'default', message: text
+      }, (event, data) => {
+        if (event === 'meta') {
+          assistant.citations = (data && data.citations) || [];
+        } else if (event === 'delta') {
+          received = true;
+          assistant.thinking = false;
+          assistant.text += (data && data.content) || '';
+          scheduleRender();
+        } else if (event === 'done') {
+          assistant.streaming = false;
+        } else if (event === 'error') {
+          streamError = (data && data.message) || 'AI 生成失败';
+        }
       });
-      saveLocal();
-      if (isActiveChat(chat.id)) {
-        refreshMessages();
-        renderListContent();
+      if (streamError) throw new Error(streamError);
+      if (!received && !assistant.text) {
+        throw new Error('流式响应为空');
       }
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      finish();
+    } catch (e) {
+      if (window.HCApi.isAuthError(e)) {
+        handleLoadError(e);
+        return;
+      }
+      if (!received) {
+        // 浏览器/代理不支持 SSE 时回退到同步接口
+        try {
+          const response = await window.HCApi.request('/ai/chat', {
+            method: 'POST',
+            body: { sessionId: 'default', message: text }
+          });
+          assistant.text = response.answer || 'AI 没有返回内容';
+          assistant.citations = response.citations || [];
+          finish();
+          return;
+        } catch (fallbackError) {
+          e = fallbackError;
+        }
+      }
+      assistant.text = assistant.text || ('AI 请求失败：' + (e.message || '请稍后重试'));
+      assistant.streaming = false;
+      finish();
     }
   }
 
