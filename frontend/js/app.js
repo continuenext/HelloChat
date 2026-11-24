@@ -1585,7 +1585,9 @@
         '<div class="chat-actions">' +
           '<button class="icon-btn" data-action="call" data-mode="voice" title="语音通话（演示）"><svg><use href="#i-phone"/></svg></button>' +
           '<button class="icon-btn" data-action="call" data-mode="video" title="视频通话（演示）"><svg><use href="#i-video"/></svg></button>' +
-          '<button class="icon-btn" data-action="toggle-detail" title="聊天信息"><svg><use href="#i-more"/></svg></button>' +
+          (chat.type === 'ai'
+            ? '<button class="icon-btn" data-action="open-kb-manager" title="AI 知识库"><svg><use href="#i-more"/></svg></button>'
+            : '<button class="icon-btn" data-action="toggle-detail" title="聊天信息"><svg><use href="#i-more"/></svg></button>') +
         '</div>' +
       '</header>' +
       '<div class="messages' + (selecting ? ' selecting' : '') + '" id="messages">' + messagesHtml(chat) + '</div>' +
@@ -2480,16 +2482,6 @@
             '<button class="btn-soft" data-action="edit-profile">编辑昵称</button>' +
             '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
           '</div></div>' +
-
-        '<div class="setting-card"><h4>AI 知识库</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">知识库与文档</div>' +
-            '<div class="setting-sub">个人 / 群 / 公开知识库；支持 PDF、扫描件 OCR、版本历史与成员权限</div></div>' +
-            '<button class="btn-soft" data-action="open-kb-manager">管理</button></div>' +
-          (state.me.role === 'ADMIN'
-            ? '<div class="setting-row"><div><div class="setting-label">AI 用量与成本</div>' +
-              '<div class="setting-sub">Embedding / 重排 / OCR token 统计与预算告警</div></div>' +
-              '<button class="btn-soft" data-action="open-kb-usage">查看</button></div>' : '') +
-        '</div>' +
 
         '<div class="setting-card"><h4>钱包</h4>' +
           '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
