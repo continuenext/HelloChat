@@ -1756,13 +1756,18 @@
       const replyName = isReply
         ? (comment.replyToName || (moment.comments.find((item) => item.userId === comment.replyToUserId) || {}).name || '')
         : '';
+      const canDelete = String(comment.userId) === String(state.me.id)
+        || String(moment.author.id) === String(state.me.id);
       return '<div class="moment-comment ' + (isReply ? 'reply' : '') + '">' +
         '<div class="comment-body"><span class="cname">' + esc(comment.name) + '</span>' +
         (replyName ? '<span class="reply-to"> 回复 ' + esc(replyName) + '</span>' : '') +
         '：' + esc(comment.text) + '</div>' +
         '<button class="comment-reply" data-action="reply-comment" data-moment="' + moment.id +
         '" data-parent="' + esc(parentId) + '" data-user="' + esc(comment.userId) +
-        '" data-name="' + esc(comment.name) + '">回复</button></div>';
+        '" data-name="' + esc(comment.name) + '">回复</button>' +
+        (canDelete ? '<button class="comment-delete" data-action="delete-comment" data-moment="' +
+          moment.id + '" data-comment="' + esc(comment.id) + '">删除</button>' : '') +
+        '</div>';
     };
     const comments = topComments.length
       ? '<div class="moment-comments">' + topComments.map((comment) => {
@@ -3646,6 +3651,23 @@
     );
   }
 
+  async function deleteMomentComment(momentId, commentId) {
+    const moment = state.moments.find((item) => String(item.id) === String(momentId));
+    const comment = moment && (moment.comments || []).find(
+      (item) => String(item.id) === String(commentId));
+    if (!comment) return;
+    const topLevel = !comment.parentId;
+    if (!confirm(topLevel ? '删除这条评论及其回复？' : '删除这条回复？')) return;
+    try {
+      await window.HCApi.request(
+        '/moments/' + momentId + '/comments/' + commentId, { method: 'DELETE' });
+      await refreshMoments();
+      toast('评论已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   async function deleteMoment(id) {
     if (!confirm('确定删除这条朋友圈吗？')) return;
     try {
@@ -3947,6 +3969,9 @@
       case 'reply-comment':
         startMomentReply(element.dataset.moment, element.dataset.parent,
           element.dataset.user, element.dataset.name);
+        break;
+      case 'delete-comment':
+        deleteMomentComment(element.dataset.moment, element.dataset.comment);
         break;
       case 'cancel-reply':
         cancelMomentReply(element.dataset.moment);

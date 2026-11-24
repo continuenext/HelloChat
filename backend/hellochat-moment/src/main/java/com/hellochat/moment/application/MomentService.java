@@ -289,6 +289,32 @@ public class MomentService {
         return toCommentResponse(comment);
     }
 
+    /**
+     * 删除评论或回复：评论作者或动态作者可删除；删除顶层评论时一并删除该线程的回复。
+     */
+    @Transactional
+    public void deleteComment(Long userId, Long momentId, Long commentId) {
+        Moment moment = requireMoment(momentId);
+        MomentComment comment = commentMapper.selectById(commentId);
+        if (comment == null || !comment.getMomentId().equals(momentId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "评论不存在");
+        }
+        if (!comment.getUserId().equals(userId) && !moment.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只能删除自己的评论或自己动态下的评论");
+        }
+        if (comment.getParentId() == null) {
+            commentMapper.delete(new LambdaQueryWrapper<MomentComment>()
+                    .eq(MomentComment::getMomentId, momentId)
+                    .and(wrapper -> wrapper
+                            .eq(MomentComment::getId, commentId)
+                            .or()
+                            .eq(MomentComment::getParentId, commentId)));
+        } else {
+            commentMapper.deleteById(commentId);
+        }
+        evictFeedFor(moment, userId);
+    }
+
     @Transactional
     public void report(Long userId, Long momentId, ReportMomentRequest request) {
         Moment moment = requireVisible(momentId, userId);

@@ -67,6 +67,15 @@ public class MomentController {
         return ApiResponse.ok(momentService.comment(requireId(principal), momentId, request));
     }
 
+    @DeleteMapping("/{id}/comments/{commentId}")
+    public ApiResponse<Void> deleteComment(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long momentId,
+            @PathVariable("commentId") Long commentId) {
+        momentService.deleteComment(requireId(principal), momentId, commentId);
+        return ApiResponse.ok();
+    }
+
     @PostMapping("/{id}/report")
     public ApiResponse<Void> report(@AuthenticationPrincipal UserPrincipal principal,
                                     @PathVariable("id") Long momentId,

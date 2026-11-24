@@ -91,6 +91,28 @@ try {
     String(replyToReply.json?.data?.parentId) === String(comment.json.data.id),
     JSON.stringify(replyToReply.json?.data));
 
+  const forbiddenDelete = await api('DELETE',
+    '/moments/' + mid + '/comments/' + reply.json.data.id, B.token);
+  check('不能删除他人评论', forbiddenDelete.status === 403, String(forbiddenDelete.status));
+
+  const ownComment = await api('POST', '/moments/' + mid + '/comments', B.token,
+    { content: '待删除的评论' });
+  const ownDelete = await api('DELETE',
+    '/moments/' + mid + '/comments/' + ownComment.json.data.id, B.token);
+  check('评论作者可删除自己的评论', ownDelete.json?.code === 0,
+    JSON.stringify(ownDelete.json));
+
+  const deleteThread = await api('DELETE',
+    '/moments/' + mid + '/comments/' + comment.json.data.id, A.token);
+  check('动态作者可删除评论线程', deleteThread.json?.code === 0,
+    JSON.stringify(deleteThread.json));
+  const afterDeleteFeed = await api('GET', '/moments/feed?limit=20', A.token);
+  const afterDeleteMoment = (afterDeleteFeed.json?.data?.moments || [])
+    .find((item) => String(item.id) === String(mid));
+  check('删除顶层评论级联删除回复',
+    (afterDeleteMoment?.comments || []).length === 0,
+    JSON.stringify(afterDeleteMoment?.comments));
+
   const report = await api('POST', '/moments/' + mid + '/report', B.token, { reason: '测试举报' });
   check('举报成功', report.json?.code === 0, JSON.stringify(report.json?.message));
   const duplicate = await api('POST', '/moments/' + mid + '/report', B.token, { reason: '再次举报' });

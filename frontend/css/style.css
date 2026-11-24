@@ -734,6 +734,11 @@ html[data-theme="dark"] .login-card {
   font-size: 11px; cursor: pointer; padding: 1px 4px; flex: none;
 }
 .comment-reply:hover { color: var(--primary); }
+.comment-delete {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 11px; cursor: pointer; padding: 1px 3px; flex: none;
+}
+.comment-delete:hover { color: var(--danger); }
 .moment-comment-form {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
   margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);
