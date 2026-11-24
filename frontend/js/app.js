@@ -522,6 +522,10 @@
         messages: messageCache.get(convId) || [],
         memberCount: Number((cachedGroup && cachedGroup.memberCount) || conversation.memberCount || 0),
         myRole: cachedGroup ? cachedGroup.myRole : null,
+        groupId: cachedGroup ? String(cachedGroup.id) : '',
+        joinMode: cachedGroup ? cachedGroup.joinMode || 'FREE' : 'FREE',
+        muteAll: cachedGroup ? Boolean(cachedGroup.muteAll) : false,
+        myMuteUntil: cachedGroup ? cachedGroup.myMuteUntil || null : null,
         group: cachedGroup || null,
         members: cachedGroup ? mapGroupMembers(cachedGroup.members) : []
       };

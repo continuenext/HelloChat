@@ -29,6 +29,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -188,11 +192,12 @@ public class RagService {
     }
 
     private void seedBuiltInDocs() {
-        if (markerPresent()) {
+        // Redis 标记和 pgvector 数据卷生命周期不同：数据卷被清空时必须重新灌入
+        if (markerPresent() && embeddingRowCount() > 0) {
             return;
         }
         jobLock.run(SEED_LOCK, Duration.ofMinutes(5), () -> {
-            if (markerPresent()) {
+            if (markerPresent() && embeddingRowCount() > 0) {
                 return;
             }
             try {
@@ -239,6 +244,18 @@ public class RagService {
     private String snippet(String text) {
         String value = text.trim().replaceAll("\\s+", " ");
         return value.length() <= SNIPPET_MAX ? value : value.substring(0, SNIPPET_MAX) + "…";
+    }
+
+    private long embeddingRowCount() {
+        String url = "jdbc:postgresql://" + pgHost + ":" + pgPort + "/" + pgDatabase;
+        try (Connection connection = DriverManager.getConnection(url, pgUser, pgPassword);
+             Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM " + pgTable)) {
+            return result.next() ? result.getLong(1) : 0L;
+        } catch (Exception ex) {
+            log.warn("AI RAG embedding count failed: {}", ex.getMessage());
+            return 0L;
+        }
     }
 
     private boolean markerPresent() {
