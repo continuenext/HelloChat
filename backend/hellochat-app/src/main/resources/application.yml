@@ -33,10 +33,10 @@ spring:
     openai:
       # 与 DashScope / DeepSeek 的 OpenAI 兼容接口对齐；没有 Key 时仍可启动，但对话会走降级提示
       api-key: ${AI_API_KEY:not-configured}
-      base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      base-url: ${AI_BASE_URL:https://api.deepseek.com}
       chat:
         options:
-          model: ${AI_CHAT_MODEL:deepseek-v4-flash}
+          model: ${AI_CHAT_MODEL:deepseek-chat}
           temperature: 0.6
   jackson:
     default-property-inclusion: non_null
@@ -89,6 +89,8 @@ app:
     feed-cache-seconds: ${MOMENT_FEED_CACHE_SECONDS:15}
   ai:
     enabled: ${AI_ENABLED:true}
+    embedding-api-key: ${AI_EMBEDDING_API_KEY:}
+    embedding-base-url: ${AI_EMBEDDING_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
     memory-ttl-seconds: ${AI_MEMORY_TTL_SECONDS:604800}
     docs-pattern: ${AI_DOCS_PATTERN:classpath*:ai-docs/*.md}

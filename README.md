@@ -22,7 +22,7 @@
 | M3.6 规则与文件 | ✅ 红包权限规则 / 发送时成员快照 / 定时任务分布式锁 / 后端代理 MinIO 图片上传 |
 | M3.7 会话安全 | ✅ 30 分钟空闲退出 / 切页校验 / 多标签同步 / refresh 24h + 绝对会话 7 天 / WS 重鉴权 |
 | M3.8 聊天附件/朋友圈增强 | ✅ 聊天图片/文件 / 朋友圈通知 / 举报 / 内容审核 / Feed 缓存 |
-| M5 AI 基础 | ⏳ Spring AI + LangChain4j RAG/Skills/记忆已接入；等待可用聊天模型或额度 |
+| M5 AI 基础 | ✅ Spring AI + LangChain4j RAG/Skills/记忆 + DeepSeek 真实对话；MCP/流式输出待补 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -169,13 +169,19 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 `backend/.env`（已 gitignore，`start-app.sh` 会自动加载）：
 
 ```bash
-AI_API_KEY=你的模型 Key
-AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-AI_CHAT_MODEL=deepseek-v4-flash
+# Chat：DeepSeek（OpenAI 兼容）
+AI_API_KEY=你的 DeepSeek Key
+AI_BASE_URL=https://api.deepseek.com
+AI_CHAT_MODEL=deepseek-chat
+
+# Embedding：DashScope（与聊天 Key 分开）
+AI_EMBEDDING_API_KEY=你的 DashScope Key
+AI_EMBEDDING_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 AI_EMBEDDING_MODEL=text-embedding-v4
+AI_ENABLED=true
 ```
 
-> 当前环境已验证 Embedding 和 RAG 可用，但聊天模型账号没有可用模型/免费额度，AI 对话会返回明确的降级提示。配置可用的 OpenAI 兼容模型后即可真实回答。
+> 已验证 DeepSeek `deepseek-chat` 真实回答、LangChain4j RAG 检索和 Redis 会话记忆。未配置 Key 时会返回明确降级提示，不会假装回答。MCP 和流式输出仍待补。
 
 ### 已实现接口（M0–M3.8）
 
@@ -279,7 +285,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M3.7 | ✅ 空闲退出、切页校验、多标签同步、绝对会话上限、WS 重鉴权 |
 | M3.8 | ✅ 聊天图片/文件、朋友圈通知/举报/审核/Feed 缓存 |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
-| M5 | ⏳ AI 助手基础链路（Spring AI + LangChain4j RAG/Skills/记忆）；待模型额度 |
+| M5 | ✅ AI 基础链路（Spring AI + LangChain4j RAG/Skills/记忆 + DeepSeek）；MCP/流式待补 |
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |
 
 详细说明见 `docs/requirements.md` 第 6 节。

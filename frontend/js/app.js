@@ -1032,7 +1032,10 @@
     state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
     startSessionWatchers();
+    // AI 历史按用户从后端加载，避免同一浏览器切换账号时看到上一个账号的对话
+    local.aiMessages = defaultAiMessages();
     await refreshAiHistory().catch(() => {});
+    saveLocal();
     rebuildChats();
     render();
     refreshWallet().catch(() => {});

@@ -45,8 +45,8 @@ public class RagService {
     private ContentRetriever retriever;
 
     public RagService(@Value("${app.ai.enabled:true}") boolean enabled,
-                      @Value("${spring.ai.openai.api-key:}") String apiKey,
-                      @Value("${spring.ai.openai.base-url:https://dashscope.aliyuncs.com/compatible-mode/v1}") String baseUrl,
+                      @Value("${app.ai.embedding-api-key:}") String apiKey,
+                      @Value("${app.ai.embedding-base-url:https://dashscope.aliyuncs.com/compatible-mode/v1}") String baseUrl,
                       @Value("${app.ai.embedding-model:text-embedding-v4}") String embeddingModelName,
                       @Value("${app.ai.docs-pattern:classpath*:ai-docs/*.md}") String docsPattern) {
         this.enabled = enabled;
