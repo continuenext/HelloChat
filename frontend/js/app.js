@@ -423,7 +423,9 @@
           userId: String(commentAuthor.id || ''),
           name: commentAuthor.nickname || commentAuthor.username || '用户',
           text: comment.content || '',
-          replyToUserId: comment.replyToUserId == null ? '' : String(comment.replyToUserId)
+          parentId: comment.parentId == null ? '' : String(comment.parentId),
+          replyToUserId: comment.replyToUserId == null ? '' : String(comment.replyToUserId),
+          replyToName: comment.replyToName || ''
         };
       })
     };
@@ -1506,21 +1508,33 @@
     const likes = moment.likes.length
       ? '<div class="moment-likes">❤️ ' + moment.likes.map((name) => esc(name)).join('、') + '</div>'
       : '';
-    const comments = moment.comments.length
-      ? '<div class="moment-comments">' + moment.comments.map((comment) => {
-          const replyName = comment.replyToUserId
-            ? (comment.replyToUserId === String(moment.author.id)
-                ? moment.author.name
-                : (moment.comments.find((item) => item.userId === comment.replyToUserId) || {}).name)
-            : '';
-          return '<div class="moment-comment"><div class="comment-body">' +
-            '<span class="cname">' + esc(comment.name) + '</span>' +
-            (replyName ? '<span class="reply-to"> 回复 ' + esc(replyName) + '</span>' : '') +
-            '：' + esc(comment.text) + '</div>' +
-            '<button class="comment-reply" data-action="reply-comment" data-moment="' + moment.id +
-            '" data-user="' + esc(comment.userId) + '" data-name="' + esc(comment.name) + '">回复</button></div>';
+    const topComments = moment.comments.filter((comment) => !comment.parentId);
+    const repliesFor = (rootId) => moment.comments.filter((comment) => comment.parentId === String(rootId));
+    const commentRow = (comment, parentId, isReply) => {
+      const replyName = isReply
+        ? (comment.replyToName || (moment.comments.find((item) => item.userId === comment.replyToUserId) || {}).name || '')
+        : '';
+      return '<div class="moment-comment ' + (isReply ? 'reply' : '') + '">' +
+        '<div class="comment-body"><span class="cname">' + esc(comment.name) + '</span>' +
+        (replyName ? '<span class="reply-to"> 回复 ' + esc(replyName) + '</span>' : '') +
+        '：' + esc(comment.text) + '</div>' +
+        '<button class="comment-reply" data-action="reply-comment" data-moment="' + moment.id +
+        '" data-parent="' + esc(parentId) + '" data-user="' + esc(comment.userId) +
+        '" data-name="' + esc(comment.name) + '">回复</button></div>';
+    };
+    const comments = topComments.length
+      ? '<div class="moment-comments">' + topComments.map((comment) => {
+          const replies = repliesFor(comment.id);
+          return '<div class="comment-thread">' + commentRow(comment, comment.id, false) +
+            replies.map((reply) => commentRow(reply, comment.id, true)).join('') + '</div>';
         }).join('') + '</div>'
       : '';
+    const commentForm = '<form class="moment-comment-form hidden" id="commentForm_' + moment.id + '">' +
+      '<div class="comment-reply-hint hidden" id="replyHint_' + moment.id + '">' +
+        '<span class="reply-target"></span>' +
+        '<button type="button" data-action="cancel-reply" data-moment="' + moment.id + '">取消</button></div>' +
+      '<input name="content" maxlength="500" placeholder="写评论…" autocomplete="off">' +
+      '<button type="submit" class="btn-primary sm">发送</button></form>';
     const isMine = String(moment.author.id) === String(state.me.id);
     return '<article class="moment-card">' +
       '<div class="moment-head">' + avatarHtml(moment.author, 'sm') +
@@ -1533,7 +1547,7 @@
         (isMine
           ? '<button class="moment-btn" data-action="delete-moment" data-moment="' + moment.id + '">删除</button>'
           : '<button class="moment-btn" data-action="report-moment" data-moment="' + moment.id + '">举报</button>') +
-      '</div>' + likes + comments +
+      '</div>' + likes + comments + commentForm +
     '</article>';
   }
 
@@ -2778,27 +2792,80 @@
     }
   }
 
-  async function commentMoment(id, replyToUserId, replyToName) {
-    const moment = state.moments.find((item) => item.id === String(id));
-    if (!moment) return;
-    const label = replyToName ? '回复 ' + replyToName + '：' : '评论 ' + moment.author.name + ' 的动态：';
-    const text = prompt(label);
-    if (!text || !text.trim()) return;
-    try {
-      const body = { content: text.trim() };
-      if (replyToUserId) body.replyToUserId = Number(replyToUserId);
-      await window.HCApi.request('/moments/' + id + '/comments', {
-        method: 'POST', body
-      });
-      await refreshMoments();
-      toast(replyToName ? '回复已发布' : '评论已发布');
-    } catch (e) {
-      handleLoadError(e);
+  function focusCommentInput(momentId) {
+    const form = $('#commentForm_' + momentId);
+    if (!form) return;
+    form.classList.remove('hidden');
+    resetMomentReply(momentId);
+    const input = form.querySelector('input[name="content"]');
+    if (input) {
+      input.focus();
+      form.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
   }
 
-  function replyComment(momentId, userId, name) {
-    commentMoment(momentId, userId, name);
+  function startMomentReply(momentId, parentId, userId, name) {
+    const form = $('#commentForm_' + momentId);
+    if (!form) return;
+    form.classList.remove('hidden');
+    form.dataset.parentId = parentId || '';
+    form.dataset.replyToUserId = userId || '';
+    form.dataset.replyToName = name || '';
+    const hint = $('#replyHint_' + momentId);
+    if (hint) {
+      const target = hint.querySelector('.reply-target');
+      if (target) target.textContent = '回复 ' + name;
+      hint.classList.remove('hidden');
+    }
+    const input = form.querySelector('input[name="content"]');
+    if (input) {
+      input.placeholder = '回复 ' + name + '…';
+      input.focus();
+    }
+    form.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  function resetMomentReply(momentId) {
+    const form = $('#commentForm_' + momentId);
+    if (!form) return;
+    delete form.dataset.parentId;
+    delete form.dataset.replyToUserId;
+    delete form.dataset.replyToName;
+    const hint = $('#replyHint_' + momentId);
+    if (hint) hint.classList.add('hidden');
+    const input = form.querySelector('input[name="content"]');
+    if (input) input.placeholder = '写评论…';
+  }
+
+  function cancelMomentReply(momentId) {
+    resetMomentReply(momentId);
+    const form = $('#commentForm_' + momentId);
+    if (form) form.classList.add('hidden');
+  }
+
+  async function submitMomentComment(form) {
+    const momentId = form.id.replace('commentForm_', '');
+    const input = form.querySelector('input[name="content"]');
+    const content = input ? input.value.trim() : '';
+    if (!content) {
+      toast('请输入评论内容');
+      return;
+    }
+    const body = { content };
+    const wasReply = Boolean(form.dataset.parentId);
+    if (form.dataset.parentId) body.parentId = Number(form.dataset.parentId);
+    if (form.dataset.replyToUserId) body.replyToUserId = Number(form.dataset.replyToUserId);
+    try {
+      await window.HCApi.request('/moments/' + momentId + '/comments', {
+        method: 'POST', body
+      });
+      form.reset();
+      cancelMomentReply(momentId);
+      await refreshMoments();
+      toast(wasReply ? '回复已发布' : '评论已发布');
+    } catch (e) {
+      handleLoadError(e);
+    }
   }
 
   function openImagePreview(url) {
@@ -3036,7 +3103,7 @@
         toggleMomentLike(element.dataset.moment);
         break;
       case 'comment-moment':
-        commentMoment(element.dataset.moment);
+        focusCommentInput(element.dataset.moment);
         break;
       case 'delete-moment':
         deleteMoment(element.dataset.moment);
@@ -3045,7 +3112,11 @@
         reportMoment(element.dataset.moment);
         break;
       case 'reply-comment':
-        replyComment(element.dataset.moment, element.dataset.user, element.dataset.name);
+        startMomentReply(element.dataset.moment, element.dataset.parent,
+          element.dataset.user, element.dataset.name);
+        break;
+      case 'cancel-reply':
+        cancelMomentReply(element.dataset.moment);
         break;
       case 'preview-image':
         openImagePreview(element.dataset.url);
@@ -3194,6 +3265,10 @@
     }
     if (form.id === 'momentForm') {
       publishMoment();
+      return;
+    }
+    if (form.id.startsWith('commentForm_')) {
+      submitMomentComment(form);
     }
   }
 

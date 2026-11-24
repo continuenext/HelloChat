@@ -15,6 +15,7 @@ public class MomentComment {
     private Long userId;
     private String content;
     private Long replyToUserId;
+    private Long parentId;
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -55,6 +56,14 @@ public class MomentComment {
 
     public void setReplyToUserId(Long replyToUserId) {
         this.replyToUserId = replyToUserId;
+    }
+
+    public Long getParentId() {
+        return parentId;
+    }
+
+    public void setParentId(Long parentId) {
+        this.parentId = parentId;
     }
 
     public LocalDateTime getCreatedAt() {

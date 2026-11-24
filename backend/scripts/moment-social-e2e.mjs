@@ -63,12 +63,31 @@ try {
     (commentNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'));
 
   const reply = await api('POST', '/moments/' + mid + '/comments', A.token, {
-    content: '谢谢你的评论', replyToUserId: B.id
+    content: '谢谢你的评论', parentId: comment.json.data.id, replyToUserId: B.id
   });
   check('回复评论成功', reply.json?.code === 0, JSON.stringify(reply.json?.message));
+  check('回复挂到顶层评论线程',
+    String(reply.json?.data?.parentId) === String(comment.json.data.id),
+    JSON.stringify(reply.json?.data));
+  check('回复返回被回复人',
+    String(reply.json?.data?.replyToUserId) === String(B.id),
+    JSON.stringify(reply.json?.data));
   const replyNotices = await api('GET', '/notifications', B.token);
   check('被回复人收到评论通知',
-    (replyNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'));
+    (replyNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'
+      && n.content.includes('回复') && n.content.includes(B.name)));
+
+  const spoof = await api('POST', '/moments/' + mid + '/comments', A.token, {
+    content: '伪造回复对象', parentId: comment.json.data.id, replyToUserId: A.id
+  });
+  check('伪造被回复人被拒绝', spoof.status === 400, String(spoof.status));
+
+  const replyToReply = await api('POST', '/moments/' + mid + '/comments', B.token, {
+    content: '不客气', parentId: reply.json.data.id, replyToUserId: A.id
+  });
+  check('回复的回复仍挂到同一线程',
+    String(replyToReply.json?.data?.parentId) === String(comment.json.data.id),
+    JSON.stringify(replyToReply.json?.data));
 
   const report = await api('POST', '/moments/' + mid + '/report', B.token, { reason: '测试举报' });
   check('举报成功', report.json?.code === 0, JSON.stringify(report.json?.message));

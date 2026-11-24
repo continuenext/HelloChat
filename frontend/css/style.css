@@ -629,8 +629,11 @@ html[data-theme="dark"] .login-card {
   margin-top: 8px; padding: 9px 12px; border-radius: 10px;
   background: var(--panel-2); color: var(--primary); font-size: 12px;
 }
-.moment-comments { margin-top: 8px; padding: 9px 12px; border-radius: 10px; background: var(--panel-2); display: flex; flex-direction: column; gap: 5px; }
+.moment-comments { margin-top: 8px; padding: 9px 12px; border-radius: 10px; background: var(--panel-2); display: flex; flex-direction: column; gap: 2px; }
+.comment-thread { display: flex; flex-direction: column; gap: 5px; padding: 5px 0; }
+.comment-thread + .comment-thread { border-top: 1px solid var(--line); }
 .moment-comment { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 1.55; color: var(--text); }
+.moment-comment.reply { margin-left: 16px; padding-left: 10px; border-left: 2px solid rgba(79, 124, 255, .18); }
 .comment-body { flex: 1; min-width: 0; word-break: break-word; }
 .moment-comment .cname { color: var(--primary); font-weight: 600; }
 .moment-comment .reply-to { color: var(--primary); opacity: .85; }
@@ -639,6 +642,25 @@ html[data-theme="dark"] .login-card {
   font-size: 11px; cursor: pointer; padding: 1px 4px; flex: none;
 }
 .comment-reply:hover { color: var(--primary); }
+.moment-comment-form {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line);
+}
+.moment-comment-form input {
+  flex: 1; min-width: 140px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); color: var(--text); padding: 7px 10px;
+  font-size: 12px; outline: 0;
+}
+.moment-comment-form input:focus { border-color: rgba(79, 124, 255, .45); background: var(--panel); }
+.comment-reply-hint {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  font-size: 11px; color: var(--primary);
+}
+.comment-reply-hint button {
+  border: 0; background: transparent; color: var(--muted);
+  font-size: 11px; cursor: pointer; padding: 0;
+}
+.comment-reply-hint button:hover { color: var(--primary); }
 
 /* ========================= 设置 ========================= */
 .settings-inner { max-width: 700px; margin: 0 auto; padding: 24px 22px 60px; }

@@ -8,6 +8,8 @@ public record CreateMomentCommentRequest(
         @Size(max = 500, message = "评论不能超过 500 字")
         String content,
 
+        Long parentId,
+
         Long replyToUserId
 ) {
 }

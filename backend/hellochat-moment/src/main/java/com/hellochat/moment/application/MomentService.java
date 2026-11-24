@@ -234,11 +234,32 @@ public class MomentService {
             throw new BizException(ErrorCode.BAD_REQUEST, "评论内容不能为空");
         }
         moderationService.check(content);
+
+        Long parentId = request.parentId();
+        Long threadRootId = null;
+        Long replyToUserId = null;
+        if (parentId != null) {
+            MomentComment parent = commentMapper.selectById(parentId);
+            if (parent == null || !parent.getMomentId().equals(momentId)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "被回复的评论不存在");
+            }
+            threadRootId = parent.getParentId() == null ? parent.getId() : parent.getParentId();
+            // 被回复人只能是被点击评论的作者，避免伪造通知目标
+            if (request.replyToUserId() != null
+                    && !request.replyToUserId().equals(parent.getUserId())) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "被回复人与被回复评论不一致");
+            }
+            replyToUserId = parent.getUserId();
+        } else if (request.replyToUserId() != null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "回复时必须指定被回复的评论");
+        }
+
         MomentComment comment = new MomentComment();
         comment.setMomentId(momentId);
         comment.setUserId(userId);
         comment.setContent(content);
-        comment.setReplyToUserId(request.replyToUserId());
+        comment.setParentId(threadRootId);
+        comment.setReplyToUserId(replyToUserId);
         comment.setCreatedAt(LocalDateTime.now());
         commentMapper.insert(comment);
 
@@ -246,11 +267,13 @@ public class MomentService {
         if (!moment.getUserId().equals(userId)) {
             targets.add(moment.getUserId());
         }
-        Long replyTo = request.replyToUserId();
-        if (replyTo != null && !replyTo.equals(userId)) {
-            targets.add(replyTo);
+        if (replyToUserId != null && !replyToUserId.equals(userId)) {
+            targets.add(replyToUserId);
         }
-        String text = nameOf(userId) + " 评论了动态：" + snippet(content);
+        String actor = nameOf(userId);
+        String text = replyToUserId == null
+                ? actor + " 评论了动态：" + snippet(content)
+                : actor + " 回复 " + nameOf(replyToUserId) + "：" + snippet(content);
         for (Long target : targets) {
             eventPublisher.publishEvent(new NotificationEvent(
                     target,
@@ -341,11 +364,16 @@ public class MomentService {
 
     private MomentCommentResponse toCommentResponse(MomentComment comment) {
         User user = userService.findById(comment.getUserId());
+        String replyToName = comment.getReplyToUserId() == null
+                ? null
+                : nameOf(comment.getReplyToUserId());
         return new MomentCommentResponse(
                 comment.getId(),
                 UserSummary.from(user),
                 comment.getContent(),
+                comment.getParentId(),
                 comment.getReplyToUserId(),
+                replyToName,
                 comment.getCreatedAt() == null ? null : comment.getCreatedAt().toString()
         );
     }
