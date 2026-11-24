@@ -3987,11 +3987,7 @@
     detailOpen = false;
     mobileContentOpen = true;
     render();
-    // AI 会话不自动聚焦输入框，避免打开页面就弹出手机键盘
-    if (chat.type !== 'ai') {
-      const input = $('#msgInput');
-      if (input) input.focus();
-    }
+    // 进入会话不自动聚焦输入框，避免打开聊天就弹出手机键盘
     if (chat.server) {
       if (chat.type === 'group') loadGroupDetail(chat);
       loadMessages(chat, true);
