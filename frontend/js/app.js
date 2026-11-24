@@ -59,8 +59,11 @@
 
   function parseServerTime(value) {
     if (!value) return null;
-    const text = String(value).slice(0, 19).replace(' ', 'T');
-    const date = new Date(text);
+    const raw = String(value).trim();
+    const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
+    // 兼容后端 LocalDateTime（无时区，按本地时间）和带 Z/偏移量的 ISO 时间
+    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
+    const date = new Date(hasZone ? normalized : normalized.slice(0, 19));
     return Number.isNaN(date.getTime()) ? null : date;
   }
 
@@ -4710,7 +4713,8 @@
   function handleClick(event) {
     const target = event.target;
 
-    if (Date.now() < suppressMessageClickUntil) {
+    if (Date.now() < suppressMessageClickUntil
+        && (target.id === 'modalRoot' || target.closest('#messages'))) {
       event.preventDefault();
       event.stopPropagation();
       return;
