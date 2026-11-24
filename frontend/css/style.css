@@ -442,6 +442,12 @@ html[data-theme="dark"] .login-card {
 .msg-action-item:hover { border-color: rgba(79, 124, 255, .4); background: var(--panel); color: var(--primary); }
 .msg-action-item.danger { color: var(--danger); }
 .msg-action-item.danger:hover { border-color: rgba(239, 77, 90, .4); background: rgba(239, 77, 90, .06); }
+.msg-action-item:disabled {
+  opacity: .42; cursor: not-allowed; filter: grayscale(.2);
+}
+.msg-action-item:disabled:hover {
+  border-color: var(--line); background: var(--panel-2); color: var(--danger);
+}
 .msg-action-icon { font-size: 21px; line-height: 1; }
 .msg-select-bar {
   display: none; align-items: center; gap: 8px;

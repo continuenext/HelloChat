@@ -2734,10 +2734,10 @@
     }
   }
 
-  function messageActionButton(action, icon, label, chat, key, extraClass) {
+  function messageActionButton(action, icon, label, chat, key, extraClass, disabled) {
     return '<button type="button" class="msg-action-item' + (extraClass ? ' ' + extraClass : '') +
       '" data-action="' + action + '" data-chat="' + chat.id +
-      '" data-msg="' + esc(key) + '">' +
+      '" data-msg="' + esc(key) + '"' + (disabled ? ' disabled' : '') + '>' +
       '<span class="msg-action-icon">' + icon + '</span><span>' + label + '</span></button>';
   }
 
@@ -2746,9 +2746,13 @@
     const message = chat && findMessageByKey(chat, messageId);
     if (!chat || !message) return;
     const key = messageKey(message);
+    const ownServerMessage = message.self && message.serverMsgId
+      && !message.recalled && message.type !== 'redpacket';
     const actions = [];
     if (canRecall(message)) {
       actions.push(messageActionButton('recall-message', '↩️', '撤回', chat, key, 'danger'));
+    } else if (ownServerMessage) {
+      actions.push(messageActionButton('recall-message', '↩️', '撤回', chat, key, 'danger', true));
     }
     if (chat.server && message.serverMsgId && !message.recalled) {
       actions.push(messageActionButton('quote-message', '💬', '引用', chat, key));
