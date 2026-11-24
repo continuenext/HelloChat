@@ -37,11 +37,15 @@ public class UserService {
     }
 
     public User findById(Long id) {
-        User user = userMapper.selectById(id);
+        User user = findByIdOrNull(id);
         if (user == null) {
             throw new BizException(ErrorCode.USER_NOT_FOUND);
         }
         return user;
+    }
+
+    public User findByIdOrNull(Long id) {
+        return id == null ? null : userMapper.selectById(id);
     }
 
     public User findByUsername(String username) {

@@ -206,6 +206,7 @@
   let wsStatus = 'offline';
   let wsEverConnected = false;
   let momentsLoaded = false;
+  let momentsLoadError = '';
   let momentsCursor = null;
   let lastActivityAt = Date.now();
   let lastActivityWriteAt = 0;
@@ -710,8 +711,12 @@
       state.moments = append ? state.moments.concat(mapped) : mapped;
       momentsCursor = data.nextBeforeId == null ? null : String(data.nextBeforeId);
       momentsLoaded = true;
+      momentsLoadError = '';
       if (view === 'moments') render();
     } catch (e) {
+      momentsLoaded = true;
+      momentsLoadError = e.message || '请稍后重试';
+      if (view === 'moments') render();
       handleLoadError(e);
     }
   }
@@ -1554,9 +1559,13 @@
   function momentsViewHtml() {
     const feed = !momentsLoaded
       ? '<div class="empty" style="padding:28px">加载中…</div>'
-      : (state.moments.length
-          ? state.moments.map(momentCardHtml).join('')
-          : '<div class="empty" style="padding:36px"><div class="empty-icon">🌤️</div>还没有动态，发布第一条吧</div>');
+      : momentsLoadError
+        ? '<div class="empty" style="padding:36px"><div class="empty-icon">⚠️</div>朋友圈加载失败' +
+          '<div style="margin-top:8px;color:var(--muted);font-size:12px">' + esc(momentsLoadError) + '</div>' +
+          '<button class="btn-soft" data-action="reload-moments" style="margin-top:12px">重新加载</button></div>'
+        : (state.moments.length
+            ? state.moments.map(momentCardHtml).join('')
+            : '<div class="empty" style="padding:36px"><div class="empty-icon">🌤️</div>还没有动态，发布第一条吧</div>');
     const loadMore = momentsCursor
       ? '<div style="text-align:center;padding:12px"><button class="btn-soft" data-action="load-more-moments">加载更多</button></div>'
       : '';
@@ -2853,8 +2862,9 @@
     }
     const body = { content };
     const wasReply = Boolean(form.dataset.parentId);
-    if (form.dataset.parentId) body.parentId = Number(form.dataset.parentId);
-    if (form.dataset.replyToUserId) body.replyToUserId = Number(form.dataset.replyToUserId);
+    // Snowflake ID 超出 Number 安全整数范围，必须按字符串提交
+    if (form.dataset.parentId) body.parentId = form.dataset.parentId;
+    if (form.dataset.replyToUserId) body.replyToUserId = form.dataset.replyToUserId;
     try {
       await window.HCApi.request('/moments/' + momentId + '/comments', {
         method: 'POST', body
@@ -3123,6 +3133,9 @@
         break;
       case 'load-more-moments':
         refreshMoments(true).catch((e) => handleLoadError(e));
+        break;
+      case 'reload-moments':
+        refreshMoments().catch((e) => handleLoadError(e));
         break;
       case 'remove-moment-image':
         removeMomentImage(Number(element.dataset.index));

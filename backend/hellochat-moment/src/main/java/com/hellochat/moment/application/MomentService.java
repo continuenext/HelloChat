@@ -38,6 +38,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -120,7 +121,7 @@ public class MomentService {
         Set<Long> audience = momentAudience(userId);
         feedCache.evictUsers(audience);
         if (!Moment.VISIBILITY_PRIVATE.equals(visibility)) {
-            String actor = nameOf(userId);
+            String actor = actorName(userId);
             String preview = content.isEmpty() ? "[图片]" : snippet(content);
             for (Long friendId : audience) {
                 if (friendId.equals(userId)) {
@@ -163,8 +164,9 @@ public class MomentService {
         List<Moment> moments = momentMapper.selectList(wrapper);
         List<MomentResponse> responses = moments.stream()
                 .map(moment -> toResponse(moment, userId))
+                .filter(Objects::nonNull)
                 .toList();
-        Long nextBeforeId = responses.size() == size
+        Long nextBeforeId = moments.size() == size
                 ? moments.get(moments.size() - 1).getId()
                 : null;
         FeedResponse result = new FeedResponse(responses, nextBeforeId);
@@ -218,7 +220,7 @@ public class MomentService {
                     moment.getUserId(),
                     NotificationEvent.MOMENT_LIKE,
                     "动态被点赞",
-                    nameOf(userId) + " 赞了你的动态",
+                    actorName(userId) + " 赞了你的动态",
                     String.valueOf(momentId)));
         }
         evictFeedFor(moment, userId);
@@ -270,10 +272,11 @@ public class MomentService {
         if (replyToUserId != null && !replyToUserId.equals(userId)) {
             targets.add(replyToUserId);
         }
-        String actor = nameOf(userId);
+        String actor = actorName(userId);
+        String replyName = replyToUserId == null ? null : nameOf(replyToUserId);
         String text = replyToUserId == null
                 ? actor + " 评论了动态：" + snippet(content)
-                : actor + " 回复 " + nameOf(replyToUserId) + "：" + snippet(content);
+                : actor + " 回复 " + (replyName == null ? "该用户" : replyName) + "：" + snippet(content);
         for (Long target : targets) {
             eventPublisher.publishEvent(new NotificationEvent(
                     target,
@@ -320,10 +323,13 @@ public class MomentService {
     }
 
     private String nameOf(Long userId) {
-        User user = userService.findById(userId);
-        return user.getNickname() == null || user.getNickname().isBlank()
-                ? user.getUsername()
-                : user.getNickname();
+        User user = userService.findByIdOrNull(userId);
+        return user == null ? null : displayName(user);
+    }
+
+    private String actorName(Long userId) {
+        String name = nameOf(userId);
+        return name == null ? "用户" : name;
     }
 
     private String snippet(String content) {
@@ -332,12 +338,18 @@ public class MomentService {
     }
 
     private MomentResponse toResponse(Moment moment, Long currentUserId) {
-        User author = userService.findById(moment.getUserId());
+        User author = userService.findByIdOrNull(moment.getUserId());
+        if (author == null) {
+            // 历史脏数据引用了已不存在的用户，跳过该动态而不是拖垮整个 Feed
+            return null;
+        }
         List<MomentLike> likes = likeMapper.selectList(new LambdaQueryWrapper<MomentLike>()
                 .eq(MomentLike::getMomentId, moment.getId())
                 .orderByAsc(MomentLike::getCreatedAt));
         List<String> likeUserNames = likes.stream()
-                .map(like -> userService.findById(like.getUserId()).getNickname())
+                .map(like -> userService.findByIdOrNull(like.getUserId()))
+                .filter(Objects::nonNull)
+                .map(this::displayName)
                 .toList();
         boolean likedByMe = likes.stream()
                 .anyMatch(like -> like.getUserId().equals(currentUserId));
@@ -347,6 +359,7 @@ public class MomentService {
                 .last("LIMIT 50"));
         List<MomentCommentResponse> commentResponses = comments.stream()
                 .map(this::toCommentResponse)
+                .filter(Objects::nonNull)
                 .toList();
         return new MomentResponse(
                 moment.getId(),
@@ -355,7 +368,7 @@ public class MomentService {
                 parseImages(moment.getImages()),
                 moment.getVisibility(),
                 moment.getCreatedAt() == null ? null : moment.getCreatedAt().toString(),
-                likes.size(),
+                likeUserNames.size(),
                 likedByMe,
                 likeUserNames,
                 commentResponses
@@ -363,7 +376,10 @@ public class MomentService {
     }
 
     private MomentCommentResponse toCommentResponse(MomentComment comment) {
-        User user = userService.findById(comment.getUserId());
+        User user = userService.findByIdOrNull(comment.getUserId());
+        if (user == null) {
+            return null;
+        }
         String replyToName = comment.getReplyToUserId() == null
                 ? null
                 : nameOf(comment.getReplyToUserId());
@@ -376,6 +392,12 @@ public class MomentService {
                 replyToName,
                 comment.getCreatedAt() == null ? null : comment.getCreatedAt().toString()
         );
+    }
+
+    private String displayName(User user) {
+        return user.getNickname() == null || user.getNickname().isBlank()
+                ? user.getUsername()
+                : user.getNickname();
     }
 
     private List<String> parseImages(String json) {

@@ -58,6 +58,8 @@ try {
     (likeNotices.json?.data || []).some((n) => n.type === 'MOMENT_LIKE'));
 
   const comment = await api('POST', '/moments/' + mid + '/comments', B.token, { content: '确实不错' });
+  check('雪花 ID 以字符串返回', typeof comment.json?.data?.id === 'string',
+    typeof comment.json?.data?.id);
   const commentNotices = await api('GET', '/notifications', A.token);
   check('作者收到评论通知',
     (commentNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'));
