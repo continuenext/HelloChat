@@ -590,7 +590,7 @@ html[data-theme="dark"] .login-card {
   overflow: hidden; cursor: zoom-in; background: var(--panel-2);
 }
 .moment-img img {
-  width: 100%; height: 100%; object-fit: cover; display: block;
+  width: 100%; height: 100%; object-fit: contain; display: block;
 }
 .moment-images.cols-1 .moment-img {
   height: auto; max-height: 420px;
