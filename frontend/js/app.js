@@ -859,6 +859,9 @@
         chat.lastSeq || 0,
         chat.messages.reduce((max, message) => Math.max(max, Number(message.seq) || 0), 0));
 
+      // 刷新后从服务端恢复“我是否已领取”，避免红包卡片重新显示为可领取
+      await refreshRedPacketStatuses(chat);
+
       if (isActiveChat(chat.id)) {
         refreshMessages();
         if (markRead) markChatRead(chat);
@@ -878,6 +881,37 @@
     }
     await refreshConversations();
     softRender();
+  }
+
+  async function refreshRedPacketStatuses(chat) {
+    if (!chat || !chat.server || chat.packetStatusLoading) return;
+    const packetIds = [...new Set((chat.messages || [])
+      .filter((message) => message.type === 'redpacket' && message.packet && message.packet.packetId)
+      .map((message) => String(message.packet.packetId)))];
+    if (!packetIds.length) return;
+    chat.packetStatusLoading = true;
+    try {
+      const statuses = await window.HCApi.request('/redpackets/claim-status', {
+        method: 'POST', body: { packetIds }
+      });
+      const byId = new Map((statuses || []).map((status) => [String(status.packetId), status]));
+      for (const message of chat.messages || []) {
+        if (message.type !== 'redpacket' || !message.packet) continue;
+        const status = byId.get(String(message.packet.packetId));
+        if (!status) continue;
+        if (status.claimed || !message.packet.claimed) {
+          message.packet.claimed = Boolean(status.claimed);
+          message.packet.claimedAmount = status.amountCents == null
+            ? message.packet.claimedAmount
+            : Number(status.amountCents);
+        }
+      }
+      messageCache.set(chat.serverId, chat.messages);
+    } catch (e) {
+      // 状态恢复失败不阻塞聊天，下一次加载会重试
+    } finally {
+      chat.packetStatusLoading = false;
+    }
   }
 
   async function markChatRead(chat) {
@@ -2738,7 +2772,9 @@
       packet.claimedAmount = Number(claim.amountCents);
       refreshMessages();
       renderListContent();
-      toast('🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2) + '，钱包稍后到账');
+      toast(claim.alreadyClaimed
+        ? '你已经领取过 ¥' + (Number(claim.amountCents) / 100).toFixed(2)
+        : '🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2) + '，钱包稍后到账');
       setTimeout(() => refreshWallet().catch(() => {}), 1500);
       refreshConversations().catch(() => {});
     } catch (e) {

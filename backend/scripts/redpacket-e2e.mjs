@@ -159,6 +159,19 @@ try {
         Number(duplicateClaim.json.data.amountCents) === Number(successes[0].json.data.amountCents));
     check('重复领取被幂等处理', duplicateOk,
       'status=' + duplicateClaim.status + ', code=' + duplicateClaim.json?.code);
+    if (duplicateClaim.status === 200) {
+      check('重复领取标记 alreadyClaimed', duplicateClaim.json?.data?.alreadyClaimed === true,
+        JSON.stringify(duplicateClaim.json?.data));
+    }
+    const statuses = await api('POST', '/redpackets/claim-status', winner.token, {
+      packetIds: [packetId]
+    });
+    const winnerStatus = (statuses.json?.data || []).find(
+      (item) => String(item.packetId) === String(packetId));
+    check('批量领取状态恢复正确',
+      winnerStatus?.claimed === true &&
+      Number(winnerStatus?.amountCents) === Number(successes[0].json.data.amountCents),
+      JSON.stringify(statuses.json?.data));
   }
 
   const finalDetail = await waitFor(async () => {

@@ -3,6 +3,8 @@ package com.hellochat.redpacket.api.dto;
 public record ClaimResponse(
         Long packetId,
         Long amountCents,
-        long remainCount
+        long remainCount,
+        boolean alreadyClaimed
 ) {
 }
+

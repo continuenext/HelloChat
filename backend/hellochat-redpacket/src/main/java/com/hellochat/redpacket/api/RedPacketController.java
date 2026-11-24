@@ -6,6 +6,8 @@ import com.hellochat.common.exception.BizException;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.redpacket.api.dto.ClaimResponse;
 import com.hellochat.redpacket.api.dto.CreateRedPacketRequest;
+import com.hellochat.redpacket.api.dto.RedPacketClaimStatusRequest;
+import com.hellochat.redpacket.api.dto.RedPacketClaimStatusResponse;
 import com.hellochat.redpacket.api.dto.RedPacketDetailResponse;
 import com.hellochat.redpacket.api.dto.RedPacketResponse;
 import com.hellochat.redpacket.application.RedPacketService;
@@ -17,6 +19,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/redpackets")
@@ -40,6 +44,14 @@ public class RedPacketController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable("id") Long packetId) {
         return ApiResponse.ok(redPacketService.claim(requireId(principal), packetId));
+    }
+
+    @PostMapping("/claim-status")
+    public ApiResponse<List<RedPacketClaimStatusResponse>> claimStatus(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody RedPacketClaimStatusRequest request) {
+        return ApiResponse.ok(redPacketService.claimStatuses(
+                requireId(principal), request.packetIds()));
     }
 
     @GetMapping("/{id}")

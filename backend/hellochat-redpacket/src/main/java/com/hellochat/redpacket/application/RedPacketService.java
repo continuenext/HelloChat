@@ -12,6 +12,7 @@ import com.hellochat.message.domain.Conversation;
 import com.hellochat.outbox.application.OutboxService;
 import com.hellochat.redpacket.api.dto.ClaimResponse;
 import com.hellochat.redpacket.api.dto.CreateRedPacketRequest;
+import com.hellochat.redpacket.api.dto.RedPacketClaimStatusResponse;
 import com.hellochat.redpacket.api.dto.RedPacketDetailResponse;
 import com.hellochat.redpacket.api.dto.RedPacketRecordResponse;
 import com.hellochat.redpacket.api.dto.RedPacketResponse;
@@ -207,7 +208,7 @@ public class RedPacketService {
 
         RedPacketRecord existingRecord = findRecord(packetId, userId);
         if (existingRecord != null) {
-            return new ClaimResponse(packetId, existingRecord.getAmount(), remainCount(packet));
+            return new ClaimResponse(packetId, existingRecord.getAmount(), remainCount(packet), true);
         }
         if (packet.getFunded() == null || packet.getFunded() != RedPacket.FUNDED_YES) {
             // 钱包上线前的历史红包没有资金来源，不允许再领取
@@ -229,7 +230,7 @@ public class RedPacketService {
         if (result.status() == -1) {
             RedPacketRecord racedRecord = findRecord(packetId, userId);
             if (racedRecord != null) {
-                return new ClaimResponse(packetId, racedRecord.getAmount(), remainCount(packet));
+                return new ClaimResponse(packetId, racedRecord.getAmount(), remainCount(packet), true);
             }
             throw new BizException(ErrorCode.CONFLICT, "你已经领取过该红包");
         }
@@ -245,7 +246,7 @@ public class RedPacketService {
             redisStore.compensate(packetId, userId, amount);
             RedPacketRecord record = findRecord(packetId, userId);
             if (record != null) {
-                return new ClaimResponse(packetId, record.getAmount(), remainCount(packet));
+                return new ClaimResponse(packetId, record.getAmount(), remainCount(packet), true);
             }
             throw new BizException(ErrorCode.CONFLICT, "你已经领取过该红包");
         }
@@ -274,7 +275,46 @@ public class RedPacketService {
         claimedCounter.increment();
         RedPacket fresh = redPacketMapper.selectById(packetId);
         return new ClaimResponse(packetId, amount,
-                fresh == null || fresh.getRemainCount() == null ? 0 : fresh.getRemainCount());
+                fresh == null || fresh.getRemainCount() == null ? 0 : fresh.getRemainCount(), false);
+    }
+
+    /**
+     * 批量查询当前用户在指定红包中的领取状态，供聊天加载时恢复红包卡片。
+     */
+    public List<RedPacketClaimStatusResponse> claimStatuses(Long userId, List<Long> packetIds) {
+        if (packetIds == null || packetIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = packetIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .limit(100)
+                .toList();
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        rateLimitService.check("rl:rp_status:" + userId, 120, Duration.ofMinutes(1));
+
+        List<RedPacket> packets = redPacketMapper.selectBatchIds(ids);
+        Map<Long, RedPacketRecord> myRecords = new LinkedHashMap<>();
+        for (RedPacketRecord record : recordMapper.selectList(
+                new LambdaQueryWrapper<RedPacketRecord>()
+                        .eq(RedPacketRecord::getUserId, userId)
+                        .in(RedPacketRecord::getPacketId, ids))) {
+            myRecords.put(record.getPacketId(), record);
+        }
+        List<RedPacketClaimStatusResponse> result = new ArrayList<>();
+        for (RedPacket packet : packets) {
+            if (!messageService.isMember(packet.getConversationId(), userId)) {
+                continue;
+            }
+            RedPacketRecord record = myRecords.get(packet.getId());
+            result.add(new RedPacketClaimStatusResponse(
+                    packet.getId(),
+                    record != null,
+                    record == null ? null : record.getAmount()));
+        }
+        return result;
     }
 
     public RedPacketDetailResponse detail(Long userId, Long packetId) {
