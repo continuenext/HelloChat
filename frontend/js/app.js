@@ -1049,9 +1049,9 @@
     input.placeholder = isContacts ? '搜索联系人' : '搜索会话';
     input.value = listQuery;
     $('#listAction').innerHTML = isContacts
-      ? '<svg><use href="#i-user-plus"/></svg>'
-      : '<svg><use href="#i-plus"/></svg>';
-    $('#listAction').title = isContacts ? '添加好友' : '发起群聊（M2）';
+      ? '<svg><use href="#i-user-plus"/></svg><span>添加好友</span>'
+      : '<svg><use href="#i-plus"/></svg><span>发起群聊</span>';
+    $('#listAction').title = isContacts ? '添加好友' : '发起群聊';
     renderListContent();
   }
 

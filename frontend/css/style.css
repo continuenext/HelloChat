@@ -188,14 +188,22 @@ html[data-theme="dark"] .login-card {
 }
 .rail-nav { display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .rail-btn {
-  position: relative; width: 44px; height: 44px;
-  border: 0; background: transparent; border-radius: 13px;
-  color: #93a0bd; display: grid; place-items: center; cursor: pointer;
-  transition: background .16s, color .16s;
+  position: relative; width: 46px; height: 46px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, .07); border-radius: 14px;
+  color: #d7e0f2; display: grid; place-items: center; cursor: pointer;
+  transition: background .16s, color .16s, border-color .16s;
 }
-.rail-btn svg { width: 22px; height: 22px; }
-.rail-btn:hover { background: rgba(255, 255, 255, .08); color: #fff; }
-.rail-btn.active { background: rgba(91, 140, 255, .22); color: #fff; box-shadow: inset 0 0 0 1px rgba(91, 140, 255, .38); }
+.rail-btn svg { width: 23px; height: 23px; }
+.rail-btn:hover {
+  background: rgba(255, 255, 255, .16); color: #fff;
+  border-color: rgba(255, 255, 255, .22);
+}
+.rail-btn.active {
+  background: linear-gradient(135deg, rgba(79, 124, 255, .92), rgba(139, 92, 246, .82));
+  color: #fff; border-color: rgba(173, 196, 255, .55);
+  box-shadow: 0 8px 18px rgba(79, 124, 255, .32);
+}
 .rail-dot {
   position: absolute; top: 6px; right: 6px;
   min-width: 8px; height: 8px; border-radius: 9px; background: #ff5d6c;
@@ -238,12 +246,21 @@ html[data-theme="dark"] .login-card {
 .list-head p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
 .icon-btn {
   width: 34px; height: 34px; flex: none;
-  border: 1px solid var(--line); border-radius: 10px;
-  background: var(--panel-2); color: var(--muted);
+  border: 1px solid rgba(79, 124, 255, .22); border-radius: 10px;
+  background: rgba(79, 124, 255, .10); color: var(--primary);
   display: grid; place-items: center; cursor: pointer; transition: .16s;
 }
-.icon-btn:hover { color: var(--primary); border-color: rgba(79, 124, 255, .4); background: rgba(79, 124, 255, .06); }
+.icon-btn:hover {
+  color: #fff; border-color: var(--primary);
+  background: var(--primary); box-shadow: 0 6px 14px rgba(79, 124, 255, .24);
+}
 .icon-btn svg { width: 18px; height: 18px; }
+.icon-btn.labeled {
+  width: auto; min-width: 34px; height: 34px; padding: 0 11px;
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.icon-btn.labeled svg { width: 16px; height: 16px; }
 .search-box {
   margin: 2px 16px 8px; padding: 8px 11px;
   display: flex; align-items: center; gap: 8px;
