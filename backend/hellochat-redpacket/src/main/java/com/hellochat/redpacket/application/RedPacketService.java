@@ -1,6 +1,7 @@
 package com.hellochat.redpacket.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.ratelimit.RateLimitService;
@@ -19,14 +20,12 @@ import com.hellochat.redpacket.infrastructure.mapper.RedPacketRecordMapper;
 import com.hellochat.redpacket.infrastructure.redis.RedPacketRedisStore;
 import com.hellochat.user.application.UserService;
 import com.hellochat.user.domain.User;
+import com.hellochat.wallet.application.WalletService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -44,19 +43,17 @@ import java.util.concurrent.ThreadLocalRandom;
 @Service
 public class RedPacketService {
 
-    private static final Logger log = LoggerFactory.getLogger(RedPacketService.class);
-
     private final RedPacketMapper redPacketMapper;
     private final RedPacketRecordMapper recordMapper;
     private final RedPacketRedisStore redisStore;
     private final MessageService messageService;
     private final UserService userService;
     private final OutboxService outboxService;
+    private final WalletService walletService;
     private final RateLimitService rateLimitService;
     private final ObjectMapper objectMapper;
     private final Counter createdCounter;
     private final Counter claimedCounter;
-    private final Counter expiredCounter;
     private final int expireHours;
 
     public RedPacketService(RedPacketMapper redPacketMapper,
@@ -65,6 +62,7 @@ public class RedPacketService {
                             MessageService messageService,
                             UserService userService,
                             OutboxService outboxService,
+                            WalletService walletService,
                             RateLimitService rateLimitService,
                             ObjectMapper objectMapper,
                             MeterRegistry meterRegistry,
@@ -75,11 +73,11 @@ public class RedPacketService {
         this.messageService = messageService;
         this.userService = userService;
         this.outboxService = outboxService;
+        this.walletService = walletService;
         this.rateLimitService = rateLimitService;
         this.objectMapper = objectMapper;
         this.createdCounter = Counter.builder("hellochat.redpacket.created").register(meterRegistry);
         this.claimedCounter = Counter.builder("hellochat.redpacket.claimed").register(meterRegistry);
-        this.expiredCounter = Counter.builder("hellochat.redpacket.expired").register(meterRegistry);
         this.expireHours = expireHours;
     }
 
@@ -128,6 +126,8 @@ public class RedPacketService {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "生成红包失败");
         }
         packet.setStatus(RedPacket.STATUS_ACTIVE);
+        packet.setFunded(RedPacket.FUNDED_YES);
+        packet.setRefundAmount(0L);
         packet.setExpireAt(now.plusHours(expireHours));
         packet.setCreatedAt(now);
         packet.setUpdatedAt(now);
@@ -142,6 +142,9 @@ public class RedPacketService {
             }
             throw new BizException(ErrorCode.CONFLICT, "红包重复发送");
         }
+
+        // 与红包记录、红包消息在同一事务中扣款；余额不足则整体回滚
+        walletService.debitForRedPacket(userId, packet.getId(), totalAmount);
 
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("packetId", String.valueOf(packet.getId()));
@@ -166,12 +169,22 @@ public class RedPacketService {
 
     @Transactional
     public ClaimResponse claim(Long userId, Long packetId) {
-        RedPacket packet = redPacketMapper.selectById(packetId);
+        // 行锁把同一红包的领取、过期退款串行化，避免“退款后又被领走”
+        RedPacket packet = redPacketMapper.selectByIdForUpdate(packetId);
         if (packet == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "红包不存在");
         }
         if (!messageService.isMember(packet.getConversationId(), userId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "你不在该会话中");
+        }
+
+        RedPacketRecord existingRecord = findRecord(packetId, userId);
+        if (existingRecord != null) {
+            return new ClaimResponse(packetId, existingRecord.getAmount(), remainCount(packet));
+        }
+        if (packet.getFunded() == null || packet.getFunded() != RedPacket.FUNDED_YES) {
+            // 钱包上线前的历史红包没有资金来源，不允许再领取
+            throw new BizException(ErrorCode.CONFLICT, "红包已过期");
         }
         if (!RedPacket.STATUS_ACTIVE.equals(packet.getStatus())) {
             throw new BizException(ErrorCode.CONFLICT,
@@ -187,10 +200,9 @@ public class RedPacketService {
         }
         RedPacketRedisStore.ClaimResult result = redisStore.claim(packetId, userId);
         if (result.status() == -1) {
-            RedPacketRecord existingRecord = findRecord(packetId, userId);
-            if (existingRecord != null) {
-                return new ClaimResponse(packetId, existingRecord.getAmount(),
-                        redisStore.remainCount(packetId));
+            RedPacketRecord racedRecord = findRecord(packetId, userId);
+            if (racedRecord != null) {
+                return new ClaimResponse(packetId, racedRecord.getAmount(), remainCount(packet));
             }
             throw new BizException(ErrorCode.CONFLICT, "你已经领取过该红包");
         }
@@ -199,6 +211,26 @@ public class RedPacketService {
         }
 
         long amount = result.amount();
+        int inserted = recordMapper.insertIgnore(
+                IdWorker.getId(), packetId, userId, amount, LocalDateTime.now());
+        if (inserted == 0) {
+            // Redis 状态与数据库不一致时，回滚这次 Redis 占用，按已领取幂等返回
+            redisStore.compensate(packetId, userId, amount);
+            RedPacketRecord record = findRecord(packetId, userId);
+            if (record != null) {
+                return new ClaimResponse(packetId, record.getAmount(), remainCount(packet));
+            }
+            throw new BizException(ErrorCode.CONFLICT, "你已经领取过该红包");
+        }
+
+        // 领取记录先同步落库并扣减余量，保证过期退款不会和未落库的领取冲突
+        registerRollbackCompensation(packetId, userId, amount);
+        int updated = redPacketMapper.decrement(packetId, amount);
+        if (updated == 0) {
+            throw new BizException(ErrorCode.CONFLICT, "红包已被领完或已过期");
+        }
+        redPacketMapper.markEmptyIfDone(packetId);
+
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("packetId", String.valueOf(packetId));
         payload.put("userId", String.valueOf(userId));
@@ -208,20 +240,14 @@ public class RedPacketService {
         try {
             payloadJson = objectMapper.writeValueAsString(payload);
         } catch (Exception ex) {
-            redisStore.compensate(packetId, userId, amount);
             throw new BizException(ErrorCode.INTERNAL_ERROR, "领取失败，请重试");
         }
-
-        try {
-            outboxService.append("RED_PACKET_CLAIMED", "RED_PACKET", String.valueOf(packetId), payloadJson);
-        } catch (Exception ex) {
-            redisStore.compensate(packetId, userId, amount);
-            throw new BizException(ErrorCode.INTERNAL_ERROR, "领取失败，请重试");
-        }
-        registerRollbackCompensation(packetId, userId, amount);
+        outboxService.append("RED_PACKET_WALLET_CREDIT", "RED_PACKET", String.valueOf(packetId), payloadJson);
 
         claimedCounter.increment();
-        return new ClaimResponse(packetId, amount, redisStore.remainCount(packetId));
+        RedPacket fresh = redPacketMapper.selectById(packetId);
+        return new ClaimResponse(packetId, amount,
+                fresh == null || fresh.getRemainCount() == null ? 0 : fresh.getRemainCount());
     }
 
     public RedPacketDetailResponse detail(Long userId, Long packetId) {
@@ -261,6 +287,8 @@ public class RedPacketService {
                 packet.getTotalCount(),
                 packet.getRemainAmount(),
                 packet.getRemainCount(),
+                packet.getRefundAmount() == null ? 0L : packet.getRefundAmount(),
+                packet.getRefundedAt() == null ? null : packet.getRefundedAt().toString(),
                 packet.getBlessing(),
                 packet.getStatus(),
                 packet.getExpireAt() == null ? null : packet.getExpireAt().toString(),
@@ -273,21 +301,8 @@ public class RedPacketService {
         );
     }
 
-    @Scheduled(
-            fixedDelayString = "${app.redpacket.expire-scan-ms:60000}",
-            initialDelayString = "${app.redpacket.expire-initial-delay-ms:20000}")
-    public void expirePackets() {
-        List<RedPacket> expired = redPacketMapper.selectList(new LambdaQueryWrapper<RedPacket>()
-                .eq(RedPacket::getStatus, RedPacket.STATUS_ACTIVE)
-                .lt(RedPacket::getExpireAt, LocalDateTime.now())
-                .last("LIMIT 100"));
-        for (RedPacket packet : expired) {
-            int updated = redPacketMapper.markExpired(packet.getId());
-            if (updated > 0) {
-                expiredCounter.increment();
-                log.info("red packet expired: id={}, remainCount={}", packet.getId(), packet.getRemainCount());
-            }
-        }
+    private long remainCount(RedPacket packet) {
+        return packet.getRemainCount() == null ? 0 : packet.getRemainCount();
     }
 
     private RedPacketRecord findRecord(Long packetId, Long userId) {

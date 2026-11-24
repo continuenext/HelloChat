@@ -93,6 +93,18 @@ try {
   const observed = await connectWs(claimers[0].token);
   ok('领取者 WebSocket 已连接');
 
+  const rechargeRequestId = 'wallet_recharge_' + suffix;
+  const recharge = await api('POST', '/wallet/recharge', sender.token, {
+    amountCents: 1000, clientRequestId: rechargeRequestId
+  });
+  check('发送者充值成功', recharge.json?.code === 0, JSON.stringify(recharge.json?.message));
+  const rechargeAgain = await api('POST', '/wallet/recharge', sender.token, {
+    amountCents: 1000, clientRequestId: rechargeRequestId
+  });
+  check('充值幂等不重复加钱',
+    Number(rechargeAgain.json?.data?.balanceCents) === 1000,
+    JSON.stringify(rechargeAgain.json?.data));
+
   const clientRequestId = 'rp_req_' + suffix;
   const created = await api('POST', '/redpackets', sender.token, {
     conversationId,
@@ -115,6 +127,9 @@ try {
     clientRequestId
   });
   check('幂等创建返回同一红包', String(duplicate.json.data.id) === String(packetId));
+  const senderWallet = await api('GET', '/wallet', sender.token);
+  check('发红包扣减发送者余额', Number(senderWallet.json?.data?.balanceCents) === 500,
+    JSON.stringify(senderWallet.json?.data));
 
   const redPacketPush = await waitFor(() => observed.frames.find((f) =>
     f.type === 'PUSH' && f.contentType === 'REDPACKET' &&
@@ -151,7 +166,7 @@ try {
     const data = detail.json?.data;
     return data && Number(data.claimedCount) === 5 && Number(data.remainCount) === 0 ? data : null;
   }, 12000);
-  check('Outbox 异步落库最终一致', Boolean(finalDetail));
+  check('领取记录同步落库', Boolean(finalDetail));
   if (finalDetail) {
     check('最终领取人数=5', Number(finalDetail.claimedCount) === 5, String(finalDetail.claimedCount));
     check('最终领取金额=500 分', Number(finalDetail.claimedAmountCents) === 500, String(finalDetail.claimedAmountCents));
@@ -159,6 +174,36 @@ try {
     check('领取记录数=5', (finalDetail.records || []).length === 5,
       String((finalDetail.records || []).length));
   }
+
+  const walletCredited = await waitFor(async () => {
+    let total = 0;
+    for (let i = 0; i < claimResults.length; i += 1) {
+      const result = claimResults[i];
+      if (result.status !== 200 || result.json?.code !== 0) continue;
+      const wallet = await api('GET', '/wallet', claimers[i].token);
+      if (Number(wallet.json?.data?.balanceCents) !== Number(result.json.data.amountCents)) {
+        return null;
+      }
+      total += Number(result.json.data.amountCents);
+    }
+    return total === 500;
+  }, 12000);
+  check('领取者钱包最终入账 500 分', walletCredited === true);
+
+  const poor = await register('rp_poor_' + suffix);
+  await befriend(poor, sender);
+  const single = await api('POST', '/conversations/single', poor.token, { peerUserId: sender.id });
+  const poorPacket = await api('POST', '/redpackets', poor.token, {
+    conversationId: single.json.data.conversationId,
+    type: 'NORMAL',
+    totalAmountCents: 100,
+    count: 1,
+    blessing: '余额不足测试',
+    clientRequestId: 'poor_' + suffix
+  });
+  check('余额不足拒绝发红包', poorPacket.status === 400 &&
+    String(poorPacket.json?.message || '').includes('余额不足'),
+    'status=' + poorPacket.status + ', message=' + poorPacket.json?.message);
 
   const history = await api('GET', '/conversations/' + conversationId + '/messages?limit=20', sender.token);
   const packetMessage = (history.json.data.messages || []).find((m) =>

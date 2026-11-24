@@ -11,6 +11,8 @@ public record RedPacketDetailResponse(
         int totalCount,
         long remainAmountCents,
         long remainCount,
+        long refundAmountCents,
+        String refundedAt,
         String blessing,
         String status,
         String expireAt,

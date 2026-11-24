@@ -16,6 +16,9 @@ public class RedPacket {
     public static final String STATUS_EMPTY = "EMPTY";
     public static final String STATUS_EXPIRED = "EXPIRED";
 
+    public static final int FUNDED_YES = 1;
+    public static final int FUNDED_NO = 0;
+
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long conversationId;
@@ -26,9 +29,12 @@ public class RedPacket {
     private Integer totalCount;
     private Long remainAmount;
     private Integer remainCount;
+    private Long refundAmount;
+    private LocalDateTime refundedAt;
     private String blessing;
     private String splitPlan;
     private String status;
+    private Integer funded;
     private LocalDateTime expireAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -105,6 +111,22 @@ public class RedPacket {
         this.remainCount = remainCount;
     }
 
+    public Long getRefundAmount() {
+        return refundAmount;
+    }
+
+    public void setRefundAmount(Long refundAmount) {
+        this.refundAmount = refundAmount;
+    }
+
+    public LocalDateTime getRefundedAt() {
+        return refundedAt;
+    }
+
+    public void setRefundedAt(LocalDateTime refundedAt) {
+        this.refundedAt = refundedAt;
+    }
+
     public String getBlessing() {
         return blessing;
     }
@@ -127,6 +149,14 @@ public class RedPacket {
 
     public void setStatus(String status) {
         this.status = status;
+    }
+
+    public Integer getFunded() {
+        return funded;
+    }
+
+    public void setFunded(Integer funded) {
+        this.funded = funded;
     }
 
     public LocalDateTime getExpireAt() {

@@ -17,7 +17,8 @@
 | M1 单聊闭环 | ✅ 好友 / 拉黑 / 单聊 / WebSocket 实时消息 / ACK / 离线同步 / 前端接入 |
 | M2 群聊与通知 | ✅ 建群 / 成员管理 / 群角色 / 群消息 / 通知中心（ES 搜索待后续） |
 | M2.5 高可用基座 | ✅ WS 多实例路由 / 跨实例推送 / 限流 / 热消息缓存 / Prometheus 指标 |
-| M3 朋友圈与红包 | ✅ 朋友圈 Feed / 点赞评论 / 红包 Lua 原子领取 / Transactional Outbox（Kafka 与钱包对账待后续） |
+| M3 朋友圈与红包 | ✅ 朋友圈 Feed / 点赞评论 / 红包 Lua 原子领取 / Transactional Outbox |
+| M3.5 钱包与资金闭环 | ✅ 钱包余额 / 演示充值 / 发红包扣款 / 领取入账 / 过期退款 / 定时对账（Kafka 待后续） |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -28,7 +29,7 @@
 http://<服务器公网IP>/hellochat/
 ```
 
-演示账号：`demo001 / demo123456`，也可以注册新账号（用户名 3-32 位字母/数字/下划线，密码至少 6 位）。
+演示账号：`demo001 / demo123456`，也可以注册新账号（用户名 3-32 位字母/数字/下划线，密码至少 6 位）。红包使用演示钱包，先到“设置 → 钱包”充值。
 
 已对接真实后端：
 
@@ -41,6 +42,7 @@ http://<服务器公网IP>/hellochat/
 - 通知中心：好友申请/通过、群邀请/移出通知，WebSocket 实时提醒
 - 朋友圈：发布 / 好友时间线 / 点赞 / 评论 / 删除 / 可见性 / 游标分页
 - 红包：群内发普通/拼手气红包、抢红包、领取详情，消息卡片与实时推送
+- 钱包：余额、演示充值、红包扣款、领取入账、过期退款
 
 仍为本地演示（后续里程碑接入）：
 
@@ -83,7 +85,8 @@ HelloChat/
     ├── hellochat-group/   # 群组、群成员、角色、群公告
     ├── hellochat-notify/  # 站内通知持久化与通知中心
     ├── hellochat-outbox/  # Transactional Outbox、SKIP LOCKED 派发、重试/死信
-    ├── hellochat-redpacket/ # 红包创建、Redis Lua 领取、异步落库
+    ├── hellochat-wallet/  # 钱包余额、流水、充值、对账
+    ├── hellochat-redpacket/ # 红包创建、Redis Lua 领取、退款
     ├── hellochat-moment/  # 朋友圈、好友 Feed、点赞、评论
     ├── hellochat-realtime/ # Netty WebSocket、ACK、推送、通知推送
     └── hellochat-app/     # 启动模块、配置、Flyway 迁移
@@ -123,7 +126,8 @@ bash scripts/e2e-m1.sh        # REST：好友 / 单聊 / 幂等 / 未读 / 拉�
 node scripts/ws-e2e.mjs       # WebSocket：ACK / PUSH / 送达 / 已读 / 心跳 / 离线同步（17/17）
 node scripts/group-e2e.mjs    # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
 node scripts/hot-cache-e2e.mjs # 热消息缓存命中（5/5）
-node scripts/redpacket-e2e.mjs # 红包并发领取+Outbox 异步落库（19/19）
+node scripts/redpacket-e2e.mjs # 红包并发+钱包扣款/入账（24/24）
+node scripts/wallet-e2e.mjs   # 钱包退款+对账+并发扣款（22/22，需要 Docker MySQL）
 node scripts/moment-e2e.mjs   # 朋友圈可见性/点赞/评论/分页（20/20）
 
 # 5. 多实例 / 压测（开发验证用）
@@ -147,7 +151,7 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 
 停止：`bash scripts/stop-app.sh`、`bash scripts/dev-down.sh`（保留数据卷）。
 
-### 已实现接口（M0–M3）
+### 已实现接口（M0–M3.5）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -188,9 +192,12 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 | DELETE | `/api/v1/moments/{id}` | 删除自己的动态 |
 | POST | `/api/v1/moments/{id}/like` | 点赞 / 取消点赞（幂等切换） |
 | POST | `/api/v1/moments/{id}/comments` | 评论 |
-| POST | `/api/v1/redpackets` | 发红包（`clientRequestId` 幂等） |
+| GET | `/api/v1/wallet` | 钱包余额（首次访问自动创建） |
+| GET | `/api/v1/wallet/ledger?beforeId=&limit=` | 钱包流水 |
+| POST | `/api/v1/wallet/recharge` | 演示充值（生产必须关闭） |
+| POST | `/api/v1/redpackets` | 发红包（`clientRequestId` 幂等，扣发送者钱包） |
 | POST | `/api/v1/redpackets/{id}/claim` | 抢红包（Redis Lua 原子扣减） |
-| GET | `/api/v1/redpackets/{id}` | 红包详情与领取记录 |
+| GET | `/api/v1/redpackets/{id}` | 红包详情、领取记录与退款金额 |
 | WS | `/ws?token=<accessToken>` | 实时消息 + NOTIFY 通知推送 |
 | GET | `/actuator/health` | 健康检查 |
 
@@ -202,7 +209,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
   -d '{"username":"demo001","password":"demo123456","nickname":"演示用户"}'
 ```
 
-> 数据库迁移由 Flyway 管理（`hellochat-app/src/main/resources/db/migration`），当前表：用户/认证、好友/黑名单、会话/消息、群组、通知、`hc_outbox_event`、`hc_red_packet` / `hc_red_packet_record`、`hc_moment` / `hc_moment_like` / `hc_moment_comment`。
+> 数据库迁移由 Flyway 管理（`hellochat-app/src/main/resources/db/migration`），当前表：用户/认证、好友/黑名单、会话/消息、群组、通知、`hc_outbox_event`、`hc_wallet` / `hc_wallet_ledger`、`hc_red_packet` / `hc_red_packet_record`、`hc_moment` / `hc_moment_like` / `hc_moment_comment`。
 > 默认 JWT 密钥和数据库密码仅用于开发环境，生产部署必须通过环境变量覆盖（`JWT_SECRET`、`DB_USERNAME`、`DB_PASSWORD`）。
 
 ---
@@ -231,7 +238,8 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M1 | 认证、好友、单聊、WebSocket、ACK、离线消息 |
 | M2 | ✅ 群聊、成员管理、通知中心（消息全文搜索待后续） |
 | M2.5 | ✅ WS 多实例路由、跨实例推送、限流、热缓存、指标、双实例验证 |
-| M3 | ✅ 朋友圈、红包（Lua + Outbox）；Kafka、钱包/退款对账、ES 搜索后续补齐 |
+| M3 | ✅ 朋友圈、红包（Lua + Outbox） |
+| M3.5 | ✅ 钱包、充值、退款、对账；Kafka、真实支付、ES 搜索待后续 |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
 | M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |

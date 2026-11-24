@@ -167,6 +167,7 @@
     blacklist: [],
     blacklistUsers: [],
     moments: [],
+    wallet: { balanceCents: 0, loaded: false },
     activeChat: 'c_ai',
     settings: { notifications: local.notifications !== false }
   };
@@ -459,6 +460,45 @@
     } catch (e) {
       handleLoadError(e);
       throw e;
+    }
+  }
+
+  async function refreshWallet() {
+    const data = await window.HCApi.request('/wallet');
+    state.wallet = {
+      balanceCents: Number(data.balanceCents || 0),
+      loaded: true
+    };
+    if (view === 'settings') render();
+    return state.wallet;
+  }
+
+  function walletText() {
+    if (!state.wallet.loaded) return '—';
+    return '¥' + (Number(state.wallet.balanceCents) / 100).toFixed(2);
+  }
+
+  async function rechargeWallet() {
+    const input = prompt('演示充值金额（元）', '100');
+    if (input === null) return;
+    const amountYuan = Number(input);
+    const amountCents = Math.round(amountYuan * 100);
+    if (!(amountCents >= 1)) {
+      toast('请输入有效金额');
+      return;
+    }
+    try {
+      const wallet = await window.HCApi.request('/wallet/recharge', {
+        method: 'POST',
+        body: { amountCents, clientRequestId: uid('wr') }
+      });
+      state.wallet = { balanceCents: Number(wallet.balanceCents || 0), loaded: true };
+      const target = $('#packetWalletBalance');
+      if (target) target.textContent = walletText();
+      if (view === 'settings') render();
+      toast('充值成功，余额 ' + walletText());
+    } catch (e) {
+      toast(e.message || '充值失败');
     }
   }
 
@@ -810,6 +850,7 @@
     if (wsClient) wsClient.close();
     window.HCApi.clear();
     state.loggedIn = false;
+    state.wallet = { balanceCents: 0, loaded: false };
     render();
   }
 
@@ -822,9 +863,11 @@
     state.moments = [];
     momentsLoaded = false;
     momentsCursor = null;
+    state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
     rebuildChats();
     render();
+    refreshWallet().catch(() => {});
     connectWs();
     refreshNotificationCount().catch(() => {});
     syncAll().catch((e) => {
@@ -890,6 +933,7 @@
       state.contacts = { friends: [], requests: [], groups: [] };
       state.blacklist = [];
       state.blacklistUsers = [];
+      state.wallet = { balanceCents: 0, loaded: false };
       server.conversations = [];
       server.friends = [];
       server.requests = [];
@@ -1370,6 +1414,15 @@
             '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
           '</div></div>' +
 
+        '<div class="setting-card"><h4>钱包</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
+            '<div class="setting-sub">演示钱包，用于红包收发测试</div></div>' +
+            '<div id="walletBalance">' + esc(walletText()) + '</div></div>' +
+          '<div class="setting-row"><div><div class="setting-label">演示充值</div>' +
+            '<div class="setting-sub">生产环境应关闭，并接入真实支付</div></div>' +
+            '<button class="btn-soft" data-action="recharge-wallet">充值</button></div>' +
+        '</div>' +
+
         '<div class="setting-card"><h4>连接</h4>' +
           '<div class="setting-row"><div><div class="setting-label">实时连接</div>' +
             '<div class="setting-sub">' + esc(connectionLabel()) + '</div></div>' +
@@ -1393,9 +1446,9 @@
         '</div>' +
 
         '<div class="setting-card"><h4>关于</h4>' +
-          '<div class="setting-row"><div class="about-line">HelloChat M3 客户端<br>' +
+          '<div class="setting-row"><div class="about-line">HelloChat M3.5 客户端<br>' +
             'Spring Boot 3 · MyBatis-Plus · MySQL · Redis · Netty WebSocket · Outbox<br>' +
-            '当前：好友 / 单聊 / 群聊 / 朋友圈 / 红包 / 实时消息 / 离线同步 / 通知中心；音视频 M4，AI M5。' +
+            '当前：好友 / 单聊 / 群聊 / 朋友圈 / 红包 / 钱包 / 实时消息 / 离线同步 / 通知中心；音视频 M4，AI M5。' +
           '</div></div>' +
         '</div>' +
 
@@ -1701,6 +1754,9 @@
       openModal(
         '<h3>发红包 · ' + esc(chat.name) + '</h3>' +
         '<form id="redPacketForm">' +
+          '<div class="setting-row"><div class="setting-label">钱包余额</div>' +
+            '<div style="display:flex;align-items:center;gap:10px"><span id="packetWalletBalance">' + esc(walletText()) + '</span>' +
+            '<button type="button" class="btn-soft" data-action="recharge-wallet">充值</button></div></div>' +
           '<div class="field"><label>红包类型</label><select name="type">' +
             '<option value="LUCKY">拼手气红包</option><option value="NORMAL">普通红包</option></select></div>' +
           '<div class="field-row">' +
@@ -1782,6 +1838,10 @@
       toast('金额或个数不合法（每个红包至少 1 分）');
       return;
     }
+    if (state.wallet.loaded && totalAmountCents > state.wallet.balanceCents) {
+      toast('钱包余额不足，请先充值');
+      return;
+    }
     try {
       await window.HCApi.request('/redpackets', {
         method: 'POST',
@@ -1796,6 +1856,7 @@
       });
       closeModal();
       toast('红包已发出 🧧');
+      refreshWallet().catch(() => {});
       await refreshConversations();
       const current = state.chats.find((item) => item.serverId === chat.serverId);
       if (current && isActiveChat(current.id)) {
@@ -1885,7 +1946,8 @@
       packet.claimedAmount = Number(claim.amountCents);
       refreshMessages();
       renderListContent();
-      toast('🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2));
+      toast('🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2) + '，钱包稍后到账');
+      setTimeout(() => refreshWallet().catch(() => {}), 1500);
       refreshConversations().catch(() => {});
     } catch (e) {
       if (e.status === 409) {
@@ -2506,6 +2568,9 @@
         break;
       case 'claim-packet':
         claimPacket(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'recharge-wallet':
+        rechargeWallet();
         break;
       case 'toggle-detail':
         detailOpen = !detailOpen;

@@ -18,6 +18,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
         "com.hellochat.group.infrastructure.mapper",
         "com.hellochat.notify.infrastructure.mapper",
         "com.hellochat.outbox.infrastructure.mapper",
+        "com.hellochat.wallet.infrastructure.mapper",
         "com.hellochat.redpacket.infrastructure.mapper",
         "com.hellochat.moment.infrastructure.mapper"
 })

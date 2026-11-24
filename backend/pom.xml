@@ -27,6 +27,7 @@
         <module>hellochat-group</module>
         <module>hellochat-notify</module>
         <module>hellochat-outbox</module>
+        <module>hellochat-wallet</module>
         <module>hellochat-redpacket</module>
         <module>hellochat-moment</module>
         <module>hellochat-realtime</module>
@@ -85,6 +86,11 @@
             <dependency>
                 <groupId>com.hellochat</groupId>
                 <artifactId>hellochat-outbox</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.hellochat</groupId>
+                <artifactId>hellochat-wallet</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

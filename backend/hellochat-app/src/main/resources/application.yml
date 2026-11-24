@@ -59,6 +59,13 @@ app:
     batch-size: 20
     max-retries: 10
     stuck-timeout-seconds: 300
+  wallet:
+    # 演示充值：仅开发/展示环境开启，生产必须设为 false
+    demo-recharge-enabled: ${WALLET_DEMO_RECHARGE_ENABLED:true}
+    max-recharge-cents: ${WALLET_MAX_RECHARGE_CENTS:1000000}
+    reconcile-enabled: ${WALLET_RECONCILE_ENABLED:true}
+    reconcile-interval-ms: ${WALLET_RECONCILE_INTERVAL_MS:300000}
+    reconcile-initial-delay-ms: ${WALLET_RECONCILE_INITIAL_DELAY_MS:30000}
   realtime:
     host: ${REALTIME_HOST:127.0.0.1}
     port: ${REALTIME_PORT:8081}
