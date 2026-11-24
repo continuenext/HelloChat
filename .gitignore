@@ -22,3 +22,6 @@ node_modules/
 
 # 内部设计文档仅本地保留，不入库
 docs/
+
+# RAG 备份（可能含原文和向量，禁止入库）
+backups/

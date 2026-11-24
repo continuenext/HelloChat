@@ -26,4 +26,5 @@ public record NotificationEvent(
     public static final String MOMENT_PUBLISHED = "MOMENT_PUBLISHED";
     public static final String MOMENT_LIKE = "MOMENT_LIKE";
     public static final String MOMENT_COMMENT = "MOMENT_COMMENT";
+    public static final String AI_USAGE_ALERT = "AI_USAGE_ALERT";
 }

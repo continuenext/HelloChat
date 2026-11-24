@@ -124,6 +124,33 @@ app:
       hybrid-enabled: ${AI_RAG_HYBRID_ENABLED:true}
       keyword-candidates: ${AI_RAG_KEYWORD_CANDIDATES:20}
       rrf-k: ${AI_RAG_RRF_K:60}
+    rerank:
+      # DashScope gte-rerank-v2；没有单独配置时复用 Embedding Key
+      enabled: ${AI_RERANK_ENABLED:true}
+      api-key: ${AI_RERANK_API_KEY:${AI_EMBEDDING_API_KEY:}}
+      base-url: ${AI_RERANK_BASE_URL:https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}
+      model: ${AI_RERANK_MODEL:gte-rerank-v2}
+      timeout-seconds: ${AI_RERANK_TIMEOUT_SECONDS:8}
+    ocr:
+      # 扫描版 PDF 使用 qwen-vl-ocr；默认复用 Embedding Key
+      enabled: ${AI_OCR_ENABLED:true}
+      api-key: ${AI_OCR_API_KEY:${AI_EMBEDDING_API_KEY:}}
+      base-url: ${AI_OCR_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      model: ${AI_OCR_MODEL:qwen-vl-ocr}
+      timeout-seconds: ${AI_OCR_TIMEOUT_SECONDS:60}
+      max-tokens: ${AI_OCR_MAX_TOKENS:4096}
+      dpi: ${AI_OCR_DPI:150}
+      min-page-chars: ${AI_OCR_MIN_PAGE_CHARS:30}
+      max-pages: ${AI_OCR_MAX_PAGES:20}
+    usage:
+      embedding-price-per-million: ${AI_EMBEDDING_PRICE_PER_MILLION:0.5}
+      rerank-price-per-million: ${AI_RERANK_PRICE_PER_MILLION:0.8}
+      ocr-price-per-million: ${AI_OCR_PRICE_PER_MILLION:5}
+      daily-token-budget: ${AI_DAILY_TOKEN_BUDGET:2000000}
+      monthly-cost-cny: ${AI_MONTHLY_COST_BUDGET_CNY:50}
+      alert-admin-usernames: ${AI_USAGE_ALERT_ADMINS:${AI_KB_ADMIN_USERNAMES:demo001,zbz}}
+      alert-check-interval-ms: ${AI_USAGE_ALERT_INTERVAL_MS:600000}
+      alert-initial-delay-ms: ${AI_USAGE_ALERT_INITIAL_DELAY_MS:30000}
     vector-store:
       host: ${PGVECTOR_HOST:127.0.0.1}
       port: ${PGVECTOR_PORT:5433}

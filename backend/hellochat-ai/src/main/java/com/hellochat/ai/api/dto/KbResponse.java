@@ -5,7 +5,12 @@ public record KbResponse(
         String name,
         String description,
         String visibility,
+        String scope,
         Long ownerId,
+        Long groupId,
+        String groupName,
+        boolean canWrite,
+        boolean canManage,
         String status,
         long documentCount,
         String createdAt

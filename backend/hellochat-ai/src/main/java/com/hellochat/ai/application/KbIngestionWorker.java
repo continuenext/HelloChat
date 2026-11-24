@@ -1,13 +1,16 @@
 package com.hellochat.ai.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.hellochat.ai.domain.KbChunk;
 import com.hellochat.ai.domain.KbDocument;
+import com.hellochat.ai.domain.KbDocumentVersion;
 import com.hellochat.ai.domain.KbIngestJob;
 import com.hellochat.ai.infrastructure.AiDocumentStorage;
 import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
 import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
+import com.hellochat.ai.infrastructure.mapper.KbDocumentVersionMapper;
 import com.hellochat.ai.infrastructure.mapper.KbIngestJobMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -36,6 +39,7 @@ public class KbIngestionWorker {
     private final KbIngestJobMapper jobMapper;
     private final KbDocumentMapper documentMapper;
     private final KbChunkMapper chunkMapper;
+    private final KbDocumentVersionMapper versionMapper;
     private final AiDocumentStorage storage;
     private final KbDocumentParser parser;
     private final RagService ragService;
@@ -54,6 +58,7 @@ public class KbIngestionWorker {
     public KbIngestionWorker(KbIngestJobMapper jobMapper,
                              KbDocumentMapper documentMapper,
                              KbChunkMapper chunkMapper,
+                             KbDocumentVersionMapper versionMapper,
                              AiDocumentStorage storage,
                              KbDocumentParser parser,
                              RagService ragService,
@@ -62,6 +67,7 @@ public class KbIngestionWorker {
         this.jobMapper = jobMapper;
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
+        this.versionMapper = versionMapper;
         this.storage = storage;
         this.parser = parser;
         this.ragService = ragService;
@@ -122,6 +128,7 @@ public class KbIngestionWorker {
             document.setErrorMessage(null);
             document.setUpdatedAt(LocalDateTime.now());
             documentMapper.updateById(document);
+            syncVersion(document, KbDocument.STATUS_PROCESSING, null);
 
             byte[] bytes = storage.read(document.getObjectKey());
             List<RagService.KbSection> sections = parser.parse(bytes, document.getSourceType());
@@ -160,6 +167,7 @@ public class KbIngestionWorker {
             document.setStatus(KbDocument.STATUS_READY);
             document.setUpdatedAt(LocalDateTime.now());
             documentMapper.updateById(document);
+            syncVersion(document, KbDocument.STATUS_READY, null);
             finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
             readyCounter.increment();
             chunkCounter.increment(chunks.size());
@@ -184,6 +192,7 @@ public class KbIngestionWorker {
                 jobMapper.updateById(job);
             }
             documentMapper.updateById(document);
+            syncVersion(document, document.getStatus(), error);
             failedCounter.increment();
             log.warn("kb document indexing failed: documentId={}, error={}",
                     document.getId(), error);
@@ -191,6 +200,17 @@ public class KbIngestionWorker {
             ingestTimer.record(java.time.Duration.ofNanos(
                     System.nanoTime() - ingestStarted));
         }
+    }
+
+    private void syncVersion(KbDocument document, String status, String error) {
+        versionMapper.update(null, new LambdaUpdateWrapper<KbDocumentVersion>()
+                .eq(KbDocumentVersion::getDocumentId, document.getId())
+                .eq(KbDocumentVersion::getVersion,
+                        document.getVersion() == null ? 1 : document.getVersion())
+                .set(KbDocumentVersion::getStatus, status)
+                .set(KbDocumentVersion::getErrorMessage, error)
+                .set(KbDocumentVersion::getChunkCount,
+                        document.getChunkCount() == null ? 0 : document.getChunkCount()));
     }
 
     private void finishJob(KbIngestJob job, int status, String error) {

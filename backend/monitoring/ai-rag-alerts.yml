@@ -1,0 +1,43 @@
+# Prometheus 告警规则示例（RAG / AI 用量）。由运维侧 Prometheus 加载。
+groups:
+  - name: hellochat-ai-rag
+    rules:
+      - alert: HelloChatAiEmbeddingDailyTokensHigh
+        expr: increase(hellochat_ai_usage_tokens_total{type="EMBEDDING"}[24h]) > 2000000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HelloChat Embedding 日 token 超预算"
+          description: "过去 24h Embedding token 已超过 200 万，请检查知识库入库任务或调整 AI_DAILY_TOKEN_BUDGET。"
+
+      - alert: HelloChatAiRerankFallbackHigh
+        expr: |
+          sum(rate(hellochat_ai_rerank_requests_total{outcome="fallback"}[10m]))
+          /
+          clamp_min(sum(rate(hellochat_ai_rerank_requests_total[10m])), 0.001)
+          > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HelloChat 模型重排回退率过高"
+          description: "重排请求超过 20% 在回退到 RRF，请检查 DashScope Key、额度和网络。"
+
+      - alert: HelloChatAiOcrFailures
+        expr: increase(hellochat_ai_ocr_requests_total{outcome="failed"}[30m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HelloChat 扫描件 OCR 连续失败"
+          description: "30 分钟内 OCR 失败超过 5 次，请检查 qwen-vl-ocr 配额与扫描件质量。"
+
+      - alert: HelloChatAiIngestFailures
+        expr: increase(hellochat_ai_kb_ingest_documents_total{status="failed"}[30m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HelloChat 知识库入库失败增多"
+          description: "30 分钟内文档入库失败超过 3 次，请检查 worker、存储和解析日志。"

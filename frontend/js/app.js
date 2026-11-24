@@ -199,6 +199,8 @@
   let kbPollTimer = null;
   let kbCurrent = null;
   let kbDocStatuses = new Map();
+  let kbCache = new Map();
+  let kbGroups = [];
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -1869,6 +1871,12 @@
     return '<span class="tag ' + cls + '">' + esc(label) + '</span>';
   }
 
+  function kbScopeLabel(kb) {
+    if (kb.scope === 'PERSONAL') return '个人';
+    if (kb.scope === 'GROUP') return '群 · ' + (kb.groupName || ('#' + kb.groupId));
+    return kb.visibility === 'PRIVATE' ? '全局 · 私有' : '全局 · 公开';
+  }
+
   async function openKbManager() {
     if (kbPollTimer) {
       clearTimeout(kbPollTimer);
@@ -1877,7 +1885,12 @@
     kbCurrent = null;
     kbDocStatuses = new Map();
     try {
-      const bases = await window.HCApi.request('/ai/kbs');
+      const [bases, groups] = await Promise.all([
+        window.HCApi.request('/ai/kbs'),
+        window.HCApi.request('/groups').catch(() => [])
+      ]);
+      kbGroups = groups || [];
+      kbCache = new Map((bases || []).map((kb) => [String(kb.id), kb]));
       const rows = (bases || []).length
         ? bases.map((kb) =>
             '<div class="kb-row"><div class="kb-row-main">' +
@@ -1885,14 +1898,23 @@
               '<div class="kb-row-sub">' + esc(kb.description || '暂无描述') +
                 ' · ' + Number(kb.documentCount || 0) + ' 个文档</div></div>' +
               '<div class="kb-row-actions">' +
-                '<span class="tag ' + (kb.visibility === 'PRIVATE' ? 'gray' : '') + '">' +
-                  (kb.visibility === 'PRIVATE' ? '私有' : '公开') + '</span>' +
+                '<span class="tag ' + (kb.scope === 'PERSONAL' ? 'gray' : '') + '">' +
+                  esc(kbScopeLabel(kb)) + '</span>' +
                 '<button class="btn-soft" data-action="open-kb" data-kb="' + kb.id +
-                  '" data-name="' + esc(kb.name) + '">管理</button>' +
-                '<button class="btn-soft danger" data-action="delete-kb" data-kb="' + kb.id +
-                  '" data-name="' + esc(kb.name) + '">删除</button>' +
+                  '" data-name="' + esc(kb.name) + '">' + (kb.canManage ? '管理' : '查看') + '</button>' +
+                (kb.canManage
+                  ? '<button class="btn-soft danger" data-action="delete-kb" data-kb="' + kb.id +
+                    '" data-name="' + esc(kb.name) + '">删除</button>' : '') +
               '</div></div>').join('')
         : '<div class="empty" style="padding:18px">还没有知识库，先创建一个吧</div>';
+      const isAdmin = state.me.role === 'ADMIN';
+      const groupOptions = kbGroups.length
+        ? '<option value="">选择群（仅群知识库）</option>' + kbGroups.map((group) =>
+            '<option value="' + group.id + '">' + esc(group.name) + '</option>').join('')
+        : '<option value="">暂无可管理的群</option>';
+      const scopeOptions = (isAdmin ? '<option value="GLOBAL">全局知识库（管理员）</option>' : '') +
+        '<option value="PERSONAL"' + (isAdmin ? '' : ' selected') + '>个人知识库（仅自己）</option>' +
+        (kbGroups.length ? '<option value="GROUP">群知识库（群成员可检索）</option>' : '');
       openModal(
         '<h3>知识库管理</h3>' +
         '<form id="kbCreateForm" class="kb-create-form">' +
@@ -1900,10 +1922,15 @@
             '<input name="name" maxlength="64" placeholder="例如：产品手册" required></div>' +
           '<div class="field"><label>描述</label>' +
             '<input name="description" maxlength="512" placeholder="这个知识库包含什么内容"></div>' +
-          '<div class="field"><label>可见性</label><select name="visibility">' +
+          '<div class="field"><label>类型</label><select name="scope">' + scopeOptions + '</select></div>' +
+          '<div class="field"><label>所属群（群知识库必选）</label><select name="groupId">' +
+            groupOptions + '</select></div>' +
+          '<div class="field"><label>全局库可见性（仅管理员）</label><select name="visibility">' +
             '<option value="PUBLIC">公开：所有用户可检索</option>' +
-            '<option value="PRIVATE">私有：仅管理员可检索</option></select></div>' +
-          '<div class="modal-actions"><button class="btn-soft" type="button" data-action="modal-close">关闭</button>' +
+            '<option value="PRIVATE">私有：仅授权用户可检索</option></select></div>' +
+          '<div class="modal-actions">' +
+            (isAdmin ? '<button class="btn-soft" type="button" data-action="open-kb-usage">AI 用量</button>' : '') +
+            '<button class="btn-soft" type="button" data-action="modal-close">关闭</button>' +
             '<button class="btn-primary" type="submit">创建知识库</button></div>' +
         '</form>' +
         '<div class="kb-list">' + rows + '</div>'
@@ -1920,13 +1947,21 @@
       toast('请填写知识库名称');
       return;
     }
+    const scope = String(data.get('scope') || 'PERSONAL');
+    const groupId = String(data.get('groupId') || '');
+    if (scope === 'GROUP' && !groupId) {
+      toast('群知识库需要选择所属群');
+      return;
+    }
     try {
       await window.HCApi.request('/ai/kbs', {
         method: 'POST',
         body: {
           name,
           description: String(data.get('description') || '').trim(),
-          visibility: String(data.get('visibility') || 'PUBLIC')
+          visibility: String(data.get('visibility') || 'PUBLIC'),
+          scope,
+          groupId: scope === 'GROUP' ? Number(groupId) : null
         }
       });
       toast('知识库已创建');
@@ -1948,7 +1983,21 @@
   }
 
   async function openKbDetail(kbId, name) {
-    kbCurrent = { id: String(kbId), name: name || '知识库' };
+    const cached = kbCache.get(String(kbId));
+    kbCurrent = Object.assign({
+      id: String(kbId), name: name || '知识库', canWrite: false, canManage: false
+    }, cached || {});
+    kbCurrent.id = String(kbId);
+    if (!cached) {
+      try {
+        const bases = await window.HCApi.request('/ai/kbs');
+        kbCache = new Map((bases || []).map((kb) => [String(kb.id), kb]));
+        const kb = kbCache.get(String(kbId));
+        if (kb) kbCurrent = Object.assign(kbCurrent, kb);
+      } catch (e) {
+        // 没有缓存时仍允许查看公开文档
+      }
+    }
     try {
       const documents = await window.HCApi.request('/ai/kbs/' + kbId + '/documents');
       renderKbDetail(documents || []);
@@ -1970,11 +2019,13 @@
       }
       kbDocStatuses.set(id, document.status);
     });
+    const canWrite = Boolean(kbCurrent.canWrite);
     const rows = documents.length
       ? documents.map((document) => {
           const busy = document.status === 'PENDING' || document.status === 'PROCESSING';
           return '<div class="kb-doc-row"><div class="kb-doc-main">' +
-            '<div class="kb-doc-title">' + esc(document.title) + ' ' + kbStatusTag(document.status) + '</div>' +
+            '<div class="kb-doc-title">' + esc(document.title) + ' ' + kbStatusTag(document.status) +
+              ' <span class="tag gray">v' + Number(document.version || 1) + '</span></div>' +
             '<div class="kb-doc-sub">' + esc(document.sourceType) + ' · ' +
               esc(formatBytes(document.sizeBytes || 0)) + ' · ' +
               Number(document.chunkCount || 0) + ' 个切片 · ' +
@@ -1984,10 +2035,12 @@
             '</div><div class="kb-doc-actions">' +
               '<button class="btn-soft" data-action="kb-doc-chunks" data-kb="' + kbCurrent.id +
                 '" data-doc="' + document.id + '">切片</button>' +
-              '<button class="btn-soft" data-action="kb-doc-reindex" data-kb="' + kbCurrent.id +
+              '<button class="btn-soft" data-action="kb-doc-versions" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '" data-name="' + esc(document.title) + '">版本</button>' +
+              (canWrite ? '<button class="btn-soft" data-action="kb-doc-reindex" data-kb="' + kbCurrent.id +
                 '" data-doc="' + document.id + '"' + (busy ? ' disabled' : '') + '>重建索引</button>' +
-              '<button class="btn-soft danger" data-action="kb-doc-delete" data-kb="' + kbCurrent.id +
-                '" data-doc="' + document.id + '">删除</button>' +
+                '<button class="btn-soft danger" data-action="kb-doc-delete" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '">删除</button>' : '') +
             '</div></div>';
         }).join('')
       : '<div class="empty" style="padding:18px">还没有文档，上传一个吧</div>';
@@ -1997,15 +2050,22 @@
       '<h3>知识库 · ' + esc(kbCurrent.name) + '</h3>' +
       '<div class="kb-toolbar">' +
         '<button class="btn-soft" type="button" data-action="open-kb-manager">返回列表</button>' +
-        '<span class="kb-hint">支持 PDF / DOCX / MD / TXT，单文件不超过 20MB</span>' +
+        '<span class="tag ' + (kbCurrent.scope === 'PERSONAL' ? 'gray' : '') + '">' +
+          esc(kbScopeLabel(kbCurrent)) + '</span>' +
+        (kbCurrent.canManage
+          ? '<button class="btn-soft" type="button" data-action="open-kb-acl" data-kb="' + kbCurrent.id +
+            '" data-name="' + esc(kbCurrent.name) + '">成员权限</button>' : '') +
+        '<span class="kb-hint">支持 PDF / DOCX / MD / TXT（扫描版 PDF 自动 OCR），单文件不超过 20MB</span>' +
       '</div>' +
-      '<form id="kbUploadForm" data-kb="' + kbCurrent.id + '" class="kb-upload-form">' +
-        '<div class="field"><label>选择文档</label>' +
-          '<input id="kbFileInput" name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
-        '<div class="field"><label>文档标题（可选）</label>' +
-          '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
-        '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
-      '</form>' +
+      (canWrite
+        ? '<form id="kbUploadForm" data-kb="' + kbCurrent.id + '" class="kb-upload-form">' +
+            '<div class="field"><label>选择文档</label>' +
+              '<input id="kbFileInput" name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
+            '<div class="field"><label>文档标题（可选）</label>' +
+              '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
+            '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
+          '</form>'
+        : '<div class="kb-hint" style="margin-bottom:10px">你对该知识库只有检索权限。</div>') +
       (busy ? '<div class="kb-busy-banner"><span class="kb-spinner"></span>' +
         '文档正在后台解析和生成向量，页面会自动刷新；状态变为「可用」后即可检索。</div>' : '') +
       '<div id="kbDocList" class="kb-doc-list">' + rows + '</div>' +
@@ -2108,6 +2168,189 @@
     }
   }
 
+  async function openKbVersions(kbId, documentId, name) {
+    try {
+      const versions = await window.HCApi.request(
+        '/ai/kbs/' + kbId + '/documents/' + documentId + '/versions');
+      const rows = (versions || []).length
+        ? versions.map((version) =>
+            '<div class="kb-doc-row"><div class="kb-doc-main">' +
+              '<div class="kb-doc-title">v' + Number(version.version) +
+                (version.current ? ' <span class="tag">当前</span>' : '') + ' ' +
+                kbStatusTag(version.status) + '</div>' +
+              '<div class="kb-doc-sub">' + esc(version.fileName) + ' · ' +
+                esc(formatBytes(version.sizeBytes || 0)) + ' · ' +
+                Number(version.chunkCount || 0) + ' 个切片 · ' +
+                esc(formatListTime(version.createdAt)) + '</div>' +
+              (version.errorMessage
+                ? '<div class="kb-doc-error">' + esc(version.errorMessage) + '</div>' : '') +
+            '</div><div class="kb-doc-actions">' +
+              (kbCurrent && kbCurrent.canWrite && !version.current && version.status === 'READY'
+                ? '<button class="btn-soft" data-action="restore-kb-version" data-kb="' + kbId +
+                  '" data-doc="' + documentId + '" data-version="' + version.version +
+                  '">恢复此版本</button>' : '') +
+            '</div></div>').join('')
+        : '<div class="empty" style="padding:18px">暂无版本记录</div>';
+      openModal(
+        '<h3>版本历史 · ' + esc(name || '文档') + '</h3>' +
+        (kbCurrent && kbCurrent.canWrite
+          ? '<form id="kbVersionForm" data-kb="' + kbId + '" data-doc="' + documentId +
+              '" class="kb-upload-form">' +
+              '<div class="field"><label>上传新版本</label>' +
+                '<input name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
+              '<div class="field"><label>新标题（可选）</label>' +
+                '<input name="title" maxlength="200" placeholder="不填则沿用文件名"></div>' +
+              '<div class="modal-actions"><button class="btn-primary" type="submit">上传新版本</button></div>' +
+            '</form>' : '') +
+        '<div class="kb-doc-list" style="max-height:360px">' + rows + '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-soft" data-action="open-kb" data-kb="' + kbId +
+            '" data-name="' + esc(kbCurrent ? kbCurrent.name : '知识库') + '">返回知识库</button>' +
+          '<button class="btn-soft" data-action="modal-close">关闭</button></div>'
+      );
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function submitKbVersion(form) {
+    const input = form.querySelector('input[name="file"]');
+    const file = input && input.files ? input.files[0] : null;
+    if (!file) {
+      toast('请选择新版本文件');
+      return;
+    }
+    const data = new FormData();
+    data.append('file', file);
+    const title = form.querySelector('input[name="title"]');
+    if (title && title.value.trim()) data.append('title', title.value.trim());
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = '上传中…';
+    }
+    try {
+      await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/documents/' +
+        form.dataset.doc + '/versions', { method: 'POST', body: data });
+      toast('新版本已上传，正在后台重新入库');
+      await openKbDetail(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    } finally {
+      if (submit && submit.isConnected) {
+        submit.disabled = false;
+        submit.textContent = '上传新版本';
+      }
+    }
+  }
+
+  async function restoreKbVersion(kbId, documentId, version) {
+    if (!confirm('把这个历史版本恢复为新的当前版本？')) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId +
+        '/versions/' + version + '/restore', { method: 'POST' });
+      toast('已提交版本恢复，正在重新入库');
+      await openKbDetail(kbId, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openKbAcl(kbId, name) {
+    try {
+      const acls = await window.HCApi.request('/ai/kbs/' + kbId + '/acl');
+      const rows = (acls || []).length
+        ? acls.map((acl) =>
+            '<div class="kb-row"><div class="kb-row-main">' +
+              '<div class="kb-row-title">' + esc(acl.nickname || acl.username || ('用户 ' + acl.userId)) +
+                ' <span class="tag">' + esc(acl.permission) + '</span></div>' +
+              '<div class="kb-row-sub">@' + esc(acl.username || '') + ' · ' +
+                esc(formatListTime(acl.createdAt)) + '</div></div>' +
+              '<div class="kb-row-actions"><button class="btn-soft danger" data-action="revoke-kb-acl"' +
+                ' data-kb="' + kbId + '" data-user="' + acl.userId + '">移除</button></div></div>').join('')
+        : '<div class="empty" style="padding:14px">还没有额外授权；知识库所有者与群管理员默认拥有权限</div>';
+      openModal(
+        '<h3>成员权限 · ' + esc(name || '知识库') + '</h3>' +
+        '<div class="kb-hint" style="margin-bottom:8px">READ 可检索；WRITE 可上传/删除文档；MANAGE 还可管理知识库与授权。</div>' +
+        '<form id="kbAclForm" data-kb="' + kbId + '" class="kb-create-form">' +
+          '<div class="field"><label>用户名</label>' +
+            '<input name="username" maxlength="64" placeholder="被授权用户的登录名" required></div>' +
+          '<div class="field"><label>权限</label><select name="permission">' +
+            '<option value="READ">READ · 仅检索</option>' +
+            '<option value="WRITE">WRITE · 检索 + 编辑文档</option>' +
+            '<option value="MANAGE">MANAGE · 完整管理</option></select></div>' +
+          '<div class="modal-actions"><button class="btn-primary" type="submit">授权</button></div>' +
+        '</form>' +
+        '<div class="kb-list" style="max-height:260px">' + rows + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="open-kb" data-kb="' + kbId +
+          '" data-name="' + esc(name || '知识库') + '">返回</button>' +
+          '<button class="btn-soft" data-action="modal-close">关闭</button></div>'
+      );
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function grantKbAcl(form) {
+    const data = new FormData(form);
+    const username = String(data.get('username') || '').trim();
+    if (!username) {
+      toast('请填写用户名');
+      return;
+    }
+    try {
+      await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/acl', {
+        method: 'POST',
+        body: { username, permission: String(data.get('permission') || 'READ') }
+      });
+      toast('授权成功');
+      await openKbAcl(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function revokeKbAcl(kbId, userId) {
+    if (!confirm('移除该用户的显式权限？')) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbId + '/acl/' + userId, { method: 'DELETE' });
+      toast('权限已移除');
+      await openKbAcl(kbId, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openKbUsage() {
+    try {
+      const usage = await window.HCApi.request('/ai/usage?days=30');
+      const items = (usage.items || []).length
+        ? usage.items.map((item) =>
+            '<div class="kb-row"><div class="kb-row-main">' +
+              '<div class="kb-row-title">' + esc(item.date) + ' · ' + esc(item.type) + '</div>' +
+              '<div class="kb-row-sub">' + esc(item.model) + ' · ' +
+                Number(item.requestCount || 0) + ' 次 · ' +
+                Number(item.inputTokens || 0).toLocaleString() + ' tokens · ¥' +
+                Number(item.costCny || 0).toFixed(4) + '</div></div></div>').join('')
+        : '<div class="empty" style="padding:14px">暂无用量记录</div>';
+      openModal(
+        '<h3>AI 用量与成本</h3>' +
+        '<div class="kb-busy-banner" style="margin-bottom:12px">' +
+          '今日 tokens：' + Number(usage.todayTokens || 0).toLocaleString() +
+          ' / 预算 ' + Number(usage.dailyTokenBudget || 0).toLocaleString() +
+          ' · 本月成本：¥' + Number(usage.monthCostCny || 0).toFixed(2) +
+          ' / 预算 ¥' + Number(usage.monthlyCostBudgetCny || 0).toFixed(2) +
+          (usage.dailyBudgetExceeded || usage.monthlyBudgetExceeded ? ' · <b>已超预算</b>' : '') +
+        '</div>' +
+        '<div class="kb-list" style="max-height:380px">' + items + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="open-kb-manager">返回知识库</button>' +
+          '<button class="btn-soft" data-action="modal-close">关闭</button></div>'
+      );
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   async function submitKbSearch(form) {
     const input = form.querySelector('input[name="query"]');
     const query = input ? input.value.trim() : '';
@@ -2155,12 +2398,15 @@
             '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
           '</div></div>' +
 
-        (state.me.role === 'ADMIN'
-          ? '<div class="setting-card"><h4>AI 知识库</h4>' +
-            '<div class="setting-row"><div><div class="setting-label">知识库管理</div>' +
-              '<div class="setting-sub">上传 PDF / Word / Markdown / TXT，管理切片和重建索引</div></div>' +
-              '<button class="btn-soft" data-action="open-kb-manager">管理</button></div></div>'
-          : '') +
+        '<div class="setting-card"><h4>AI 知识库</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">知识库与文档</div>' +
+            '<div class="setting-sub">个人 / 群 / 公开知识库；支持 PDF、扫描件 OCR、版本历史与成员权限</div></div>' +
+            '<button class="btn-soft" data-action="open-kb-manager">管理</button></div>' +
+          (state.me.role === 'ADMIN'
+            ? '<div class="setting-row"><div><div class="setting-label">AI 用量与成本</div>' +
+              '<div class="setting-sub">Embedding / 重排 / OCR token 统计与预算告警</div></div>' +
+              '<button class="btn-soft" data-action="open-kb-usage">查看</button></div>' : '') +
+        '</div>' +
 
         '<div class="setting-card"><h4>钱包</h4>' +
           '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
@@ -4331,6 +4577,21 @@
       case 'kb-doc-chunks':
         openKbChunks(element.dataset.kb, element.dataset.doc);
         break;
+      case 'kb-doc-versions':
+        openKbVersions(element.dataset.kb, element.dataset.doc, element.dataset.name);
+        break;
+      case 'restore-kb-version':
+        restoreKbVersion(element.dataset.kb, element.dataset.doc, Number(element.dataset.version));
+        break;
+      case 'open-kb-acl':
+        openKbAcl(element.dataset.kb, element.dataset.name);
+        break;
+      case 'revoke-kb-acl':
+        revokeKbAcl(element.dataset.kb, element.dataset.user);
+        break;
+      case 'open-kb-usage':
+        openKbUsage();
+        break;
       case 'edit-profile':
         editProfile();
         break;
@@ -4461,6 +4722,14 @@
     }
     if (form.id === 'kbSearchForm') {
       submitKbSearch(form);
+      return;
+    }
+    if (form.id === 'kbVersionForm') {
+      submitKbVersion(form);
+      return;
+    }
+    if (form.id === 'kbAclForm') {
+      grantKbAcl(form);
       return;
     }
     if (form.id.startsWith('commentForm_')) {

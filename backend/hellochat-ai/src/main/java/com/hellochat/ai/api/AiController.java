@@ -6,13 +6,18 @@ import com.hellochat.ai.api.dto.AiHistoryResponse;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
 import com.hellochat.ai.api.dto.AiStatusResponse;
+import com.hellochat.ai.api.dto.AiUsageResponse;
+import com.hellochat.ai.api.dto.KbAclRequest;
+import com.hellochat.ai.api.dto.KbAclResponse;
 import com.hellochat.ai.api.dto.KbChunkResponse;
 import com.hellochat.ai.api.dto.KbCreateRequest;
 import com.hellochat.ai.api.dto.KbDocumentResponse;
+import com.hellochat.ai.api.dto.KbDocumentVersionResponse;
 import com.hellochat.ai.api.dto.KbResponse;
 import com.hellochat.ai.api.dto.KbSearchRequest;
 import com.hellochat.ai.api.dto.KbUpdateRequest;
 import com.hellochat.ai.application.AiChatService;
+import com.hellochat.ai.application.AiUsageService;
 import com.hellochat.ai.application.KnowledgeBaseService;
 import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
@@ -46,11 +51,14 @@ public class AiController {
 
     private final AiChatService aiChatService;
     private final KnowledgeBaseService knowledgeBaseService;
+    private final AiUsageService aiUsageService;
 
     public AiController(AiChatService aiChatService,
-                        KnowledgeBaseService knowledgeBaseService) {
+                        KnowledgeBaseService knowledgeBaseService,
+                        AiUsageService aiUsageService) {
         this.aiChatService = aiChatService;
         this.knowledgeBaseService = knowledgeBaseService;
+        this.aiUsageService = aiUsageService;
     }
 
     @PostMapping("/chat")
@@ -207,6 +215,71 @@ public class AiController {
             @PathVariable("documentId") Long documentId) {
         return ApiResponse.ok(knowledgeBaseService.reindexDocument(
                 requireId(principal), kbId, documentId));
+    }
+
+    @PostMapping("/kbs/{id}/documents/{documentId}/versions")
+    public ApiResponse<KbDocumentResponse> uploadVersion(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "title", required = false) String title) {
+        return ApiResponse.ok(knowledgeBaseService.uploadNewVersion(
+                requireId(principal), kbId, documentId, file, title));
+    }
+
+    @GetMapping("/kbs/{id}/documents/{documentId}/versions")
+    public ApiResponse<List<KbDocumentVersionResponse>> versions(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId) {
+        return ApiResponse.ok(knowledgeBaseService.listVersions(
+                requireId(principal), kbId, documentId));
+    }
+
+    @PostMapping("/kbs/{id}/documents/{documentId}/versions/{version}/restore")
+    public ApiResponse<KbDocumentResponse> restoreVersion(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId,
+            @PathVariable("version") int version) {
+        return ApiResponse.ok(knowledgeBaseService.restoreVersion(
+                requireId(principal), kbId, documentId, version));
+    }
+
+    @GetMapping("/kbs/{id}/acl")
+    public ApiResponse<List<KbAclResponse>> acl(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId) {
+        return ApiResponse.ok(knowledgeBaseService.listAcl(requireId(principal), kbId));
+    }
+
+    @PostMapping("/kbs/{id}/acl")
+    public ApiResponse<KbAclResponse> grantAcl(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @Valid @RequestBody KbAclRequest request) {
+        return ApiResponse.ok(knowledgeBaseService.grantAcl(requireId(principal), kbId, request));
+    }
+
+    @DeleteMapping("/kbs/{id}/acl/{userId}")
+    public ApiResponse<Void> revokeAcl(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("userId") Long userId) {
+        knowledgeBaseService.revokeAcl(requireId(principal), kbId, userId);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/usage")
+    public ApiResponse<AiUsageResponse> usage(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "days", defaultValue = "30") int days) {
+        Long userId = requireId(principal);
+        if (!knowledgeBaseService.isAdmin(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "需要管理员权限");
+        }
+        return ApiResponse.ok(aiUsageService.summary(days));
     }
 
     @GetMapping("/kbs/{id}/documents/{documentId}/chunks")

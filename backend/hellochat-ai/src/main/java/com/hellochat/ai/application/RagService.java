@@ -19,6 +19,8 @@ import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
+import dev.langchain4j.model.output.Response;
+import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.rag.content.Content;
 import dev.langchain4j.rag.content.ContentMetadata;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
@@ -97,6 +99,8 @@ public class RagService {
     private final DistributedJobLock jobLock;
     private final KbChunkMapper chunkMapper;
     private final KbDocumentMapper documentMapper;
+    private final RerankService rerankService;
+    private final AiUsageService usageService;
     private final MeterRegistry meterRegistry;
     private final Counter keywordCounter;
 
@@ -127,6 +131,8 @@ public class RagService {
                       DistributedJobLock jobLock,
                       KbChunkMapper chunkMapper,
                       KbDocumentMapper documentMapper,
+                      RerankService rerankService,
+                      AiUsageService usageService,
                       MeterRegistry meterRegistry) {
         this.enabled = enabled;
         this.apiKey = apiKey;
@@ -149,6 +155,8 @@ public class RagService {
         this.jobLock = jobLock;
         this.chunkMapper = chunkMapper;
         this.documentMapper = documentMapper;
+        this.rerankService = rerankService;
+        this.usageService = usageService;
         this.meterRegistry = meterRegistry;
         this.keywordCounter = Counter.builder("hellochat.ai.rag.keyword.hits")
                 .register(meterRegistry);
@@ -252,11 +260,12 @@ public class RagService {
             int candidateLimit = Math.max(max * 3, 10);
             List<AiCitation> dense = denseSearch(query, ids, candidateLimit);
             if (!hybridEnabled) {
-                return dense.stream().limit(max).toList();
+                return rerankService.rerank(query, dense, max);
             }
             List<AiCitation> keyword = keywordSearch(query, ids,
                     Math.max(keywordCandidates, candidateLimit));
-            return fuseAndRerank(dense, keyword, query, max);
+            List<AiCitation> fused = fuseAndRerank(dense, keyword, query, max);
+            return rerankService.rerank(query, fused, max);
         } catch (Exception ex) {
             log.warn("AI KB search failed: {}", ex.getMessage());
             return List.of();
@@ -271,7 +280,9 @@ public class RagService {
     private List<AiCitation> denseSearch(String query, List<Long> kbIds, int limit) {
         List<String> ids = kbIds.stream().map(String::valueOf).toList();
         Filter filter = metadataKey("kb_id").isIn(ids);
-        Embedding queryEmbedding = embeddingModel.embed(query).content();
+        Response<Embedding> embeddingResponse = embeddingModel.embed(query);
+        recordEmbeddingUsage(embeddingResponse);
+        Embedding queryEmbedding = embeddingResponse.content();
         EmbeddingSearchRequest request = EmbeddingSearchRequest.builder()
                 .queryEmbedding(queryEmbedding)
                 .maxResults(limit)
@@ -348,7 +359,7 @@ public class RagService {
             hit.score += lexicalBonus(terms, hit.citation);
         }
         ranked.sort(Comparator.comparingDouble((RankedHit hit) -> hit.score).reversed());
-        return ranked.stream().limit(Math.max(1, max)).map(hit -> new AiCitation(
+        return ranked.stream().limit(Math.max(max * 3, 10)).map(hit -> new AiCitation(
                 hit.citation.title(),
                 hit.citation.snippet(),
                 hit.score,
@@ -447,7 +458,9 @@ public class RagService {
             }
             for (int start = 0; start < batch.size(); start += 10) {
                 List<TextSegment> part = batch.subList(start, Math.min(start + 10, batch.size()));
-                List<Embedding> embeddings = embeddingModel.embedAll(part).content();
+                Response<List<Embedding>> embeddingResponse = embeddingModel.embedAll(part);
+                recordEmbeddingUsage(embeddingResponse);
+                List<Embedding> embeddings = embeddingResponse.content();
                 List<String> ids = new ArrayList<>(part.size());
                 for (TextSegment segment : part) {
                     String identity = documentId + ":" + version + ":"
@@ -492,6 +505,17 @@ public class RagService {
             log.warn("AI KB vector delete failed: kbId={}, error={}", kbId, ex.getMessage());
             throw new BizException(ErrorCode.INTERNAL_ERROR, "删除知识库向量失败");
         }
+    }
+
+    private void recordEmbeddingUsage(Response<?> response) {
+        if (response == null) {
+            return;
+        }
+        TokenUsage usage = response.tokenUsage();
+        if (usage == null || usage.inputTokenCount() == null) {
+            return;
+        }
+        usageService.recordEmbedding(embeddingModelName, usage.inputTokenCount());
     }
 
     private Long parseLong(String value) {
@@ -572,7 +596,9 @@ public class RagService {
                 log.warn("AI RAG remove old chunks failed: title={}, error={}", title, ex.getMessage());
             }
         }
-        List<Embedding> embeddings = embeddingModel.embedAll(segments).content();
+        Response<List<Embedding>> embeddingResponse = embeddingModel.embedAll(segments);
+        recordEmbeddingUsage(embeddingResponse);
+        List<Embedding> embeddings = embeddingResponse.content();
         List<String> ids = new ArrayList<>(segments.size());
         for (int i = 0; i < segments.size(); i++) {
             String hashInput = title + "|" + i + "|" + segments.get(i).text();

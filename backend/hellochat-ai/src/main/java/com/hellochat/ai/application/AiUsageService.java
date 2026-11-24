@@ -1,0 +1,216 @@
+package com.hellochat.ai.application;
+
+import com.hellochat.ai.api.dto.AiUsageResponse;
+import com.hellochat.ai.domain.AiUsageDaily;
+import com.hellochat.ai.infrastructure.mapper.AiUsageMapper;
+import com.hellochat.common.event.NotificationEvent;
+import com.hellochat.user.application.UserService;
+import com.hellochat.user.domain.User;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * AI 调用用量与成本。Embedding / 重排 / OCR 的 token 先记 MySQL 日聚合，
+ * 同时暴露 Prometheus 指标；预算超限时给管理员发站内通知。
+ */
+@Service
+public class AiUsageService {
+
+    public static final String TYPE_EMBEDDING = "EMBEDDING";
+    public static final String TYPE_RERANK = "RERANK";
+    public static final String TYPE_OCR = "OCR";
+
+    private static final Logger log = LoggerFactory.getLogger(AiUsageService.class);
+
+    private final AiUsageMapper usageMapper;
+    private final UserService userService;
+    private final StringRedisTemplate redisTemplate;
+    private final ApplicationEventPublisher eventPublisher;
+    private final MeterRegistry meterRegistry;
+    private final BigDecimal embeddingPrice;
+    private final BigDecimal rerankPrice;
+    private final BigDecimal ocrPrice;
+    private final long dailyTokenBudget;
+    private final BigDecimal monthlyCostBudget;
+    private final String alertAdminUsernames;
+
+    public AiUsageService(AiUsageMapper usageMapper,
+                          UserService userService,
+                          StringRedisTemplate redisTemplate,
+                          ApplicationEventPublisher eventPublisher,
+                          MeterRegistry meterRegistry,
+                          @Value("${app.ai.usage.embedding-price-per-million:0.5}") BigDecimal embeddingPrice,
+                          @Value("${app.ai.usage.rerank-price-per-million:0.8}") BigDecimal rerankPrice,
+                          @Value("${app.ai.usage.ocr-price-per-million:5}") BigDecimal ocrPrice,
+                          @Value("${app.ai.usage.daily-token-budget:2000000}") long dailyTokenBudget,
+                          @Value("${app.ai.usage.monthly-cost-cny:50}") BigDecimal monthlyCostBudget,
+                          @Value("${app.ai.usage.alert-admin-usernames:demo001,zbz}") String alertAdminUsernames) {
+        this.usageMapper = usageMapper;
+        this.userService = userService;
+        this.redisTemplate = redisTemplate;
+        this.eventPublisher = eventPublisher;
+        this.meterRegistry = meterRegistry;
+        this.embeddingPrice = embeddingPrice;
+        this.rerankPrice = rerankPrice;
+        this.ocrPrice = ocrPrice;
+        this.dailyTokenBudget = Math.max(0, dailyTokenBudget);
+        this.monthlyCostBudget = monthlyCostBudget == null ? BigDecimal.ZERO : monthlyCostBudget;
+        this.alertAdminUsernames = alertAdminUsernames;
+    }
+
+    public void recordEmbedding(String model, long tokens) {
+        record(TYPE_EMBEDDING, model, tokens);
+    }
+
+    public void recordRerank(String model, long tokens) {
+        record(TYPE_RERANK, model, tokens);
+    }
+
+    public void recordOcr(String model, long tokens) {
+        record(TYPE_OCR, model, tokens);
+    }
+
+    private void record(String type, String model, long tokens) {
+        if (tokens <= 0) {
+            return;
+        }
+        String safeModel = model == null || model.isBlank() ? "unknown" : model;
+        if (safeModel.length() > 64) {
+            safeModel = safeModel.substring(0, 64);
+        }
+        try {
+            Counter.builder("hellochat.ai.usage.tokens")
+                    .tag("type", type)
+                    .tag("model", safeModel)
+                    .register(meterRegistry)
+                    .increment(tokens);
+            Counter.builder("hellochat.ai.usage.requests")
+                    .tag("type", type)
+                    .tag("model", safeModel)
+                    .register(meterRegistry)
+                    .increment();
+            usageMapper.add(LocalDate.now(), type, safeModel, tokens, costMicros(type, tokens));
+        } catch (Exception ex) {
+            log.warn("AI usage record failed: type={}, model={}, tokens={}, error={}",
+                    type, safeModel, tokens, ex.getMessage());
+        }
+    }
+
+    private long costMicros(String type, long tokens) {
+        BigDecimal price = switch (type) {
+            case TYPE_RERANK -> rerankPrice;
+            case TYPE_OCR -> ocrPrice;
+            default -> embeddingPrice;
+        };
+        if (price == null || price.signum() <= 0) {
+            return 0;
+        }
+        // 单价单位是“元/百万 token”，换算成微元时恰好等于 tokens * price
+        return price.multiply(BigDecimal.valueOf(tokens))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValueExact();
+    }
+
+    public AiUsageResponse summary(int days) {
+        int window = Math.max(1, Math.min(days, 90));
+        LocalDate today = LocalDate.now();
+        LocalDate daysStart = today.minusDays(window - 1L);
+        LocalDate monthStart = today.withDayOfMonth(1);
+        LocalDate start = daysStart.isBefore(monthStart) ? daysStart : monthStart;
+        List<AiUsageDaily> rows = usageMapper.since(start);
+
+        long todayTokens = 0;
+        long monthTokens = 0;
+        long monthMicros = 0;
+        for (AiUsageDaily row : rows) {
+            LocalDate date = row.getUsageDate();
+            long tokens = row.getInputTokens() == null ? 0 : row.getInputTokens();
+            long micros = row.getCostMicros() == null ? 0 : row.getCostMicros();
+            if (today.equals(date)) {
+                todayTokens += tokens;
+            }
+            if (!date.isBefore(monthStart)) {
+                monthTokens += tokens;
+                monthMicros += micros;
+            }
+        }
+        BigDecimal monthCost = BigDecimal.valueOf(monthMicros, 6);
+        List<AiUsageResponse.AiUsageItem> items = rows.stream()
+                .filter(row -> row.getUsageDate() != null && !row.getUsageDate().isBefore(daysStart))
+                .map(row -> new AiUsageResponse.AiUsageItem(
+                        row.getUsageDate().toString(),
+                        row.getUsageType(),
+                        row.getModel(),
+                        row.getRequestCount() == null ? 0 : row.getRequestCount(),
+                        row.getInputTokens() == null ? 0 : row.getInputTokens(),
+                        BigDecimal.valueOf(row.getCostMicros() == null ? 0 : row.getCostMicros(), 6)))
+                .toList();
+        return new AiUsageResponse(
+                todayTokens,
+                monthTokens,
+                monthCost,
+                dailyTokenBudget,
+                monthlyCostBudget,
+                dailyTokenBudget > 0 && todayTokens >= dailyTokenBudget,
+                monthlyCostBudget.signum() > 0 && monthCost.compareTo(monthlyCostBudget) >= 0,
+                items);
+    }
+
+    @Scheduled(fixedDelayString = "${app.ai.usage.alert-check-interval-ms:600000}",
+            initialDelayString = "${app.ai.usage.alert-initial-delay-ms:30000}")
+    public void checkBudget() {
+        try {
+            AiUsageResponse summary = summary(31);
+            if (summary.dailyBudgetExceeded()) {
+                alertOnce("daily:" + LocalDate.now(),
+                        "AI 每日 token 预算已用尽",
+                        "今日已使用 " + summary.todayTokens() + " tokens，预算 "
+                                + summary.dailyTokenBudget() + "。建议检查知识库任务或调整预算。");
+            }
+            if (summary.monthlyBudgetExceeded()) {
+                alertOnce("monthly:" + LocalDate.now().withDayOfMonth(1),
+                        "AI 本月费用预算已超限",
+                        "本月 AI 成本约 ¥" + summary.monthCostCny().setScale(2, RoundingMode.HALF_UP)
+                                + "，预算 ¥" + summary.monthlyCostBudgetCny().setScale(2, RoundingMode.HALF_UP)
+                                + "。请检查 Embedding / 重排 / OCR 调用。");
+            }
+        } catch (Exception ex) {
+            log.warn("AI usage budget check failed: {}", ex.getMessage());
+        }
+    }
+
+    private void alertOnce(String keySuffix, String title, String content) {
+        String key = "ai:usage:alert:" + keySuffix;
+        Boolean created = redisTemplate.opsForValue()
+                .setIfAbsent(key, "1", Duration.ofHours(12));
+        if (!Boolean.TRUE.equals(created)) {
+            return;
+        }
+        log.warn("AI usage alert: {}", title);
+        for (String username : alertAdminUsernames.split(",")) {
+            String value = username.trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            User user = userService.findByUsername(value);
+            if (user != null) {
+                eventPublisher.publishEvent(new NotificationEvent(
+                        user.getId(), NotificationEvent.AI_USAGE_ALERT,
+                        title, content, null));
+            }
+        }
+    }
+}

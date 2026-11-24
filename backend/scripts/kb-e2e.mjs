@@ -69,9 +69,9 @@ try {
   check('管理员角色已生效', me.json?.data?.role === 'ADMIN', JSON.stringify(me.json?.data));
 
   const denied = await api('POST', '/ai/kbs', normalToken, {
-    name: '普通用户不能创建 ' + suffix, visibility: 'PUBLIC'
+    name: '普通用户不能创建全局库 ' + suffix, visibility: 'PUBLIC', scope: 'GLOBAL'
   });
-  check('普通用户不能创建知识库', denied.status === 403, String(denied.status));
+  check('普通用户不能创建全局知识库', denied.status === 403, String(denied.status));
 
   const created = await api('POST', '/ai/kbs', adminToken, {
     name: kbName,

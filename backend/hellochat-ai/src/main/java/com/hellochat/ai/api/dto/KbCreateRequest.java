@@ -12,6 +12,11 @@ public record KbCreateRequest(
         String description,
 
         @Size(max = 16, message = "visibility 不合法")
-        String visibility
+        String visibility,
+
+        @Size(max = 16, message = "scope 不合法")
+        String scope,
+
+        Long groupId
 ) {
 }
