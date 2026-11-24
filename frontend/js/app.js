@@ -1554,9 +1554,13 @@
       ? '<button type="button" class="msg-more" data-action="message-actions" ' +
         'data-chat="' + chat.id + '" data-msg="' + esc(message.serverMsgId) + '" title="消息操作">⋯</button>'
       : '';
+    const avatar = message.self
+      ? '<div class="msg-avatar-wrap"><span class="msg-self-name">' + esc(sender.name) + '</span>' +
+        avatarHtml(sender) + '</div>'
+      : avatarHtml(sender);
     return '<div class="msg-row ' + (message.self ? 'self' : '') + '"' +
       (message.serverMsgId ? ' id="m_' + esc(message.serverMsgId) + '"' : '') + '>' +
-      avatarHtml(sender) +
+      avatar +
       '<div class="bubble-wrap">' +
         (showSender ? '<span class="sender">' + esc(sender.name) + '</span>' : '') +
         bubbleHtml(chat, message) +
