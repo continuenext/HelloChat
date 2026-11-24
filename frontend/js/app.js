@@ -198,6 +198,7 @@
   let mobileContentOpen = false;
   let kbPollTimer = null;
   let kbCurrent = null;
+  let kbDocStatuses = new Map();
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -1874,6 +1875,7 @@
       kbPollTimer = null;
     }
     kbCurrent = null;
+    kbDocStatuses = new Map();
     try {
       const bases = await window.HCApi.request('/ai/kbs');
       const rows = (bases || []).length
@@ -1957,6 +1959,17 @@
 
   function renderKbDetail(documents) {
     if (!kbCurrent || !$('#modalRoot') || $('#modalRoot').classList.contains('hidden')) return;
+    documents.forEach((document) => {
+      const id = String(document.id);
+      const previous = kbDocStatuses.get(id);
+      if ((previous === 'PENDING' || previous === 'PROCESSING') && document.status === 'READY') {
+        toast('「' + document.title + '」入库完成，可以检索了');
+      } else if ((previous === 'PENDING' || previous === 'PROCESSING')
+          && document.status === 'FAILED') {
+        toast('「' + document.title + '」入库失败：' + (document.errorMessage || '请查看详情'));
+      }
+      kbDocStatuses.set(id, document.status);
+    });
     const rows = documents.length
       ? documents.map((document) => {
           const busy = document.status === 'PENDING' || document.status === 'PROCESSING';
@@ -1993,6 +2006,8 @@
           '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
         '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
       '</form>' +
+      (busy ? '<div class="kb-busy-banner"><span class="kb-spinner"></span>' +
+        '文档正在后台解析和生成向量，页面会自动刷新；状态变为「可用」后即可检索。</div>' : '') +
       '<div id="kbDocList" class="kb-doc-list">' + rows + '</div>' +
       '<form id="kbSearchForm" data-kb="' + kbCurrent.id + '" class="kb-search-form">' +
         '<div class="kb-search-row"><input name="query" maxlength="2000" placeholder="测试检索这个知识库">' +
@@ -2029,14 +2044,25 @@
     data.append('file', file);
     const title = form.querySelector('input[name="title"]');
     if (title && title.value.trim()) data.append('title', title.value.trim());
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = '上传中…';
+    }
     try {
-      await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/documents', {
+      const uploaded = await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/documents', {
         method: 'POST', body: data
       });
-      toast('文档已上传，正在后台解析入库');
+      kbDocStatuses.set(String(uploaded.id), 'PENDING');
+      toast('「' + (uploaded.title || file.name) + '」已上传，正在后台解析…');
       await openKbDetail(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
     } catch (e) {
       handleLoadError(e);
+    } finally {
+      if (submit && submit.isConnected) {
+        submit.disabled = false;
+        submit.textContent = '上传并入库';
+      }
     }
   }
 

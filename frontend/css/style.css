@@ -820,6 +820,18 @@ html[data-theme="dark"] .login-card {
   background: var(--panel-2); margin-bottom: 12px;
 }
 .kb-upload-form .modal-actions { margin-top: 4px; }
+.kb-busy-banner {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 9px 11px; margin-bottom: 10px; border-radius: 10px;
+  background: rgba(79, 124, 255, .08); color: var(--primary);
+  font-size: 11px; line-height: 1.55;
+}
+.kb-spinner {
+  width: 14px; height: 14px; flex: none; margin-top: 1px;
+  border: 2px solid rgba(79, 124, 255, .25); border-top-color: var(--primary);
+  border-radius: 50%; animation: kb-spin .8s linear infinite;
+}
+@keyframes kb-spin { to { transform: rotate(360deg); } }
 .kb-doc-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; margin-bottom: 12px; }
 .kb-doc-row {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
