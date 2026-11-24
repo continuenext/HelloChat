@@ -23,9 +23,11 @@ import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -35,33 +37,62 @@ public class FileService {
 
     private static final Logger log = LoggerFactory.getLogger(FileService.class);
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
-    private static final Map<String, String> IMAGE_EXTENSIONS = Map.of(
+
+    private static final Map<String, String> IMAGE_TYPES = Map.of(
             "image/jpeg", "jpg",
             "image/png", "png",
             "image/webp", "webp",
             "image/gif", "gif"
     );
-    private static final Map<String, String> CONTENT_TYPES = Map.of(
-            "jpg", "image/jpeg",
-            "png", "image/png",
-            "webp", "image/webp",
-            "gif", "image/gif"
+
+    private static final Map<String, String> FILE_TYPES = Map.ofEntries(
+            Map.entry("application/pdf", "pdf"),
+            Map.entry("application/zip", "zip"),
+            Map.entry("application/x-zip-compressed", "zip"),
+            Map.entry("text/plain", "txt"),
+            Map.entry("text/markdown", "md"),
+            Map.entry("application/msword", "doc"),
+            Map.entry("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+            Map.entry("application/vnd.ms-excel", "xls"),
+            Map.entry("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+            Map.entry("application/vnd.ms-powerpoint", "ppt"),
+            Map.entry("application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx")
+    );
+
+    private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(
+            Map.entry("jpg", "image/jpeg"),
+            Map.entry("png", "image/png"),
+            Map.entry("webp", "image/webp"),
+            Map.entry("gif", "image/gif"),
+            Map.entry("pdf", "application/pdf"),
+            Map.entry("zip", "application/zip"),
+            Map.entry("txt", "text/plain; charset=utf-8"),
+            Map.entry("md", "text/markdown; charset=utf-8"),
+            Map.entry("doc", "application/msword"),
+            Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            Map.entry("xls", "application/vnd.ms-excel"),
+            Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            Map.entry("ppt", "application/vnd.ms-powerpoint"),
+            Map.entry("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
     );
 
     private final MinioClient minioClient;
     private final RateLimitService rateLimitService;
     private final String bucket;
     private final long maxImageBytes;
+    private final long maxFileBytes;
     private volatile boolean bucketReady;
 
     public FileService(MinioClient minioClient,
                        RateLimitService rateLimitService,
                        @Value("${app.minio.bucket:hellochat-files}") String bucket,
-                       @Value("${app.minio.max-image-bytes:5242880}") long maxImageBytes) {
+                       @Value("${app.minio.max-image-bytes:5242880}") long maxImageBytes,
+                       @Value("${app.minio.max-file-bytes:20971520}") long maxFileBytes) {
         this.minioClient = minioClient;
         this.rateLimitService = rateLimitService;
         this.bucket = bucket;
         this.maxImageBytes = maxImageBytes;
+        this.maxFileBytes = maxFileBytes;
     }
 
     @PostConstruct
@@ -69,7 +100,6 @@ public class FileService {
         try {
             ensureBucket();
         } catch (Exception ex) {
-            // MinIO 未就绪时不阻塞应用启动，真正上传时再返回明确错误
             log.warn("MinIO bucket init failed: {}", ex.getMessage());
         }
     }
@@ -78,18 +108,20 @@ public class FileService {
         if (file == null || file.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "文件不能为空");
         }
+        UploadSpec spec = specFor(purpose);
         String contentType = normalizeContentType(file.getContentType());
-        String extension = IMAGE_EXTENSIONS.get(contentType);
+        String extension = spec.extensions().get(contentType);
         if (extension == null) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "仅支持 JPG / PNG / WEBP / GIF 图片");
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    spec.image() ? "仅支持 JPG / PNG / WEBP / GIF 图片" : "不支持该文件类型");
         }
-        if (file.getSize() > maxImageBytes) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "图片不能超过 5MB");
+        if (file.getSize() > spec.maxBytes()) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    spec.image() ? "图片不能超过 5MB" : "文件不能超过 20MB");
         }
-        String prefix = prefixOf(purpose);
         rateLimitService.check("rl:file_upload:" + userId, 60, Duration.ofHours(1));
 
-        String objectKey = prefix + "/" + userId + "/" + LocalDate.now().format(DAY)
+        String objectKey = spec.prefix() + "/" + userId + "/" + LocalDate.now().format(DAY)
                 + "/" + UUID.randomUUID().toString().replace("-", "") + "." + extension;
         try (InputStream inputStream = file.getInputStream()) {
             ensureBucket();
@@ -98,6 +130,8 @@ public class FileService {
                     .object(objectKey)
                     .stream(inputStream, file.getSize(), -1)
                     .contentType(contentType)
+                    .userMetadata(Map.of("original-filename",
+                            encodeFileName(sanitizeFileName(file.getOriginalFilename(), extension))))
                     .build());
             return new FileUploadResponse(objectKey, contentUrl(objectKey), contentType, file.getSize());
         } catch (BizException ex) {
@@ -121,8 +155,19 @@ public class FileService {
                     .bucket(bucket)
                     .object(objectKey)
                     .build())) {
-                return new FileContent(inputStream.readAllBytes(),
-                        contentTypeOf(objectKey), stat.size());
+                boolean attachment = objectKey.startsWith("chat/files/");
+                String contentType = attachment
+                        ? "application/octet-stream"
+                        : contentTypeOf(objectKey);
+                String fileName = objectKey.substring(objectKey.lastIndexOf('/') + 1);
+                if (attachment) {
+                    String original = decodeFileName(stat.userMetadata().get("original-filename"));
+                    if (original != null && !original.isBlank()) {
+                        fileName = original;
+                    }
+                }
+                return new FileContent(inputStream.readAllBytes(), contentType,
+                        stat.size(), attachment, fileName);
             }
         } catch (ErrorResponseException ex) {
             if ("NoSuchKey".equals(ex.errorResponse().code())
@@ -137,21 +182,22 @@ public class FileService {
         }
     }
 
+    private UploadSpec specFor(String purpose) {
+        return switch (purpose == null ? "" : purpose.trim().toUpperCase(Locale.ROOT)) {
+            case "MOMENT_IMAGE" -> new UploadSpec("moments", IMAGE_TYPES, maxImageBytes, true);
+            case "AVATAR" -> new UploadSpec("avatars", IMAGE_TYPES, maxImageBytes, true);
+            case "CHAT_IMAGE" -> new UploadSpec("chat/images", IMAGE_TYPES, maxImageBytes, true);
+            case "CHAT_FILE" -> new UploadSpec("chat/files", FILE_TYPES, maxFileBytes, false);
+            default -> throw new BizException(ErrorCode.BAD_REQUEST,
+                    "purpose 只能是 MOMENT_IMAGE / AVATAR / CHAT_IMAGE / CHAT_FILE");
+        };
+    }
+
     private String normalizeContentType(String contentType) {
         if (contentType == null) {
             return "";
         }
         return contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
-    }
-
-    private String prefixOf(String purpose) {
-        if ("MOMENT_IMAGE".equalsIgnoreCase(purpose)) {
-            return "moments";
-        }
-        if ("AVATAR".equalsIgnoreCase(purpose)) {
-            return "avatars";
-        }
-        throw new BizException(ErrorCode.BAD_REQUEST, "purpose 只能是 MOMENT_IMAGE 或 AVATAR");
     }
 
     private boolean validObjectKey(String objectKey) {
@@ -160,7 +206,35 @@ public class FileService {
                 || objectKey.contains("\\")) {
             return false;
         }
-        return objectKey.startsWith("moments/") || objectKey.startsWith("avatars/");
+        return objectKey.startsWith("moments/")
+                || objectKey.startsWith("avatars/")
+                || objectKey.startsWith("chat/images/")
+                || objectKey.startsWith("chat/files/");
+    }
+
+    private String sanitizeFileName(String original, String extension) {
+        String name = original == null ? "" : Paths.get(original).getFileName().toString();
+        name = name.replaceAll("[\\r\\n\\\"\\\\]", "").trim();
+        if (name.isEmpty() || name.length() > 120) {
+            name = "file." + extension;
+        }
+        return name;
+    }
+
+    private String encodeFileName(String fileName) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(fileName.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String decodeFileName(String encoded) {
+        if (encoded == null || encoded.isBlank()) {
+            return null;
+        }
+        try {
+            return new String(Base64.getUrlDecoder().decode(encoded), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     private String contentTypeOf(String objectKey) {
@@ -195,6 +269,11 @@ public class FileService {
         }
     }
 
-    public record FileContent(byte[] data, String contentType, long sizeBytes) {
+    private record UploadSpec(String prefix, Map<String, String> extensions,
+                              long maxBytes, boolean image) {
+    }
+
+    public record FileContent(byte[] data, String contentType, long sizeBytes,
+                              boolean attachment, String fileName) {
     }
 }

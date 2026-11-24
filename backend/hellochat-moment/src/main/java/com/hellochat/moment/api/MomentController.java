@@ -10,6 +10,7 @@ import com.hellochat.moment.api.dto.FeedResponse;
 import com.hellochat.moment.api.dto.LikeResponse;
 import com.hellochat.moment.api.dto.MomentCommentResponse;
 import com.hellochat.moment.api.dto.MomentResponse;
+import com.hellochat.moment.api.dto.ReportMomentRequest;
 import com.hellochat.moment.application.MomentService;
 import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -64,6 +65,14 @@ public class MomentController {
             @PathVariable("id") Long momentId,
             @Valid @RequestBody CreateMomentCommentRequest request) {
         return ApiResponse.ok(momentService.comment(requireId(principal), momentId, request));
+    }
+
+    @PostMapping("/{id}/report")
+    public ApiResponse<Void> report(@AuthenticationPrincipal UserPrincipal principal,
+                                    @PathVariable("id") Long momentId,
+                                    @Valid @RequestBody ReportMomentRequest request) {
+        momentService.report(requireId(principal), momentId, request);
+        return ApiResponse.ok();
     }
 
     private Long requireId(UserPrincipal principal) {

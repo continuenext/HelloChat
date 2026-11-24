@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.message.api.dto.MessageResponse;
 import com.hellochat.message.application.MessageService;
@@ -53,6 +54,7 @@ public class RedPacketService {
     private final WalletService walletService;
     private final RateLimitService rateLimitService;
     private final ObjectMapper objectMapper;
+    private final ContentModerationService moderationService;
     private final Counter createdCounter;
     private final Counter claimedCounter;
     private final int expireHours;
@@ -66,6 +68,7 @@ public class RedPacketService {
                             WalletService walletService,
                             RateLimitService rateLimitService,
                             ObjectMapper objectMapper,
+                            ContentModerationService moderationService,
                             MeterRegistry meterRegistry,
                             @Value("${app.redpacket.expire-hours:24}") int expireHours) {
         this.redPacketMapper = redPacketMapper;
@@ -77,6 +80,7 @@ public class RedPacketService {
         this.walletService = walletService;
         this.rateLimitService = rateLimitService;
         this.objectMapper = objectMapper;
+        this.moderationService = moderationService;
         this.createdCounter = Counter.builder("hellochat.redpacket.created").register(meterRegistry);
         this.claimedCounter = Counter.builder("hellochat.redpacket.claimed").register(meterRegistry);
         this.expireHours = expireHours;
@@ -123,6 +127,7 @@ public class RedPacketService {
         String blessing = request.blessing() == null || request.blessing().isBlank()
                 ? "恭喜发财，大吉大利"
                 : request.blessing().trim();
+        moderationService.check(blessing);
         List<Long> plan = generatePlan(type, totalAmount, count);
         LocalDateTime now = LocalDateTime.now();
 

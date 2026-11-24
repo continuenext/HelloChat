@@ -84,11 +84,19 @@
     return (date.getMonth() + 1) + '-' + date.getDate();
   }
 
+  function formatBytes(value) {
+    const bytes = Number(value);
+    if (!bytes || bytes < 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
   /* ---------------- 本地演示数据 ---------------- */
   function defaultAiMessages() {
     return [{
       id: 'ai_welcome', self: false, type: 'text', time: '10:02',
-      text: '你好，我是 HelloChat AI 助手 👋\n我可以调用 MCP 工具、检索知识库、使用 skills，也记得我们的对话。\n\n（当前为演示回复，M5 将接入 AgentScope Java 与大模型流式输出）\n试试问我：「红包怎么防止超发？」'
+      text: '你好，我是 HelloChat AI 助手 👋\n我可以检索知识库、调用工具、使用 skills，并记住我们的对话。\n试试问我：「红包怎么防止超发？」'
     }];
   }
 
@@ -368,6 +376,24 @@
       } catch (e) { /* keep defaults */ }
       return Object.assign(base, { type: 'redpacket', text: packet.blessing, packet });
     }
+    if (message.type === 'IMAGE' || message.type === 'FILE') {
+      let attachment = {};
+      try { attachment = JSON.parse(message.content) || {}; } catch (e) { /* ignore */ }
+      if (message.type === 'IMAGE') {
+        return Object.assign(base, {
+          type: 'image',
+          imageUrl: attachment.url || '',
+          label: attachment.fileName || '图片',
+          fileSize: formatBytes(attachment.sizeBytes)
+        });
+      }
+      return Object.assign(base, {
+        type: 'file',
+        fileUrl: attachment.url || '',
+        fileName: attachment.fileName || '文件',
+        fileSize: formatBytes(attachment.sizeBytes)
+      });
+    }
     return Object.assign(base, { type: 'text', text: message.content });
   }
 
@@ -434,6 +460,14 @@
         return '[红包] ' + (packet.blessing || '恭喜发财');
       } catch (e) {
         return '[红包]';
+      }
+    }
+    if (last.type === 'IMAGE') return '[图片]';
+    if (last.type === 'FILE') {
+      try {
+        return '[文件] ' + (JSON.parse(last.content).fileName || '');
+      } catch (e) {
+        return '[文件]';
       }
     }
     return '[' + (last.type || '消息') + ']';
@@ -998,6 +1032,7 @@
     state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
     startSessionWatchers();
+    await refreshAiHistory().catch(() => {});
     rebuildChats();
     render();
     refreshWallet().catch(() => {});
@@ -1359,13 +1394,22 @@
       return '<div class="bubble">' + esc(message.text).replace(/\n/g, '<br>') + '</div>';
     }
     if (message.type === 'image') {
+      if (message.imageUrl) {
+        return '<div class="bubble bare"><a class="img-link" href="' + esc(message.imageUrl) +
+          '" target="_blank" rel="noopener"><div class="img-card">' +
+          '<img src="' + esc(message.imageUrl) + '" alt="' + esc(message.label || '图片') + '">' +
+          '<span class="img-label">' + esc(message.label || '图片') + '</span></div></a></div>';
+      }
       return '<div class="bubble bare"><div class="img-card" style="background:' + (message.grad || IMG_GRADS[0]) + '">' +
         '<span>' + esc(message.emoji || '🖼️') + '</span><span class="img-label">' + esc(message.label || '图片') + '</span></div></div>';
     }
     if (message.type === 'file') {
-      return '<div class="bubble bare"><div class="file-card"><div class="file-ic"><svg><use href="#i-file"/></svg></div>' +
+      const card = '<div class="file-card"><div class="file-ic"><svg><use href="#i-file"/></svg></div>' +
         '<div><div class="file-name">' + esc(message.fileName || '文件') + '</div>' +
-        '<div class="file-size">' + esc(message.fileSize || '') + '</div></div></div></div>';
+        '<div class="file-size">' + esc(message.fileSize || '') + '</div></div></div>';
+      return '<div class="bubble bare">' + (message.fileUrl
+        ? '<a class="file-link" href="' + esc(message.fileUrl) + '" target="_blank" rel="noopener">' + card + '</a>'
+        : card) + '</div>';
     }
     if (message.type === 'redpacket') {
       const packet = message.packet || {};
@@ -1469,7 +1513,9 @@
       '<div class="moment-bar">' +
         '<button class="moment-btn ' + (moment.liked ? 'active' : '') + '" data-action="like-moment" data-moment="' + moment.id + '">❤️ ' + (moment.likes.length || '') + '</button>' +
         '<button class="moment-btn" data-action="comment-moment" data-moment="' + moment.id + '">💬 评论</button>' +
-        (isMine ? '<button class="moment-btn" data-action="delete-moment" data-moment="' + moment.id + '">删除</button>' : '') +
+        (isMine
+          ? '<button class="moment-btn" data-action="delete-moment" data-moment="' + moment.id + '">删除</button>'
+          : '<button class="moment-btn" data-action="report-moment" data-moment="' + moment.id + '">举报</button>') +
       '</div>' + likes + comments +
     '</article>';
   }
@@ -1716,7 +1762,7 @@
       clientMsgId, contentType: 'TEXT', content: text
     });
     if (!sent) {
-      sendViaRest(chat, clientMsgId, text, temp);
+      sendViaRest(chat, clientMsgId, 'TEXT', text, temp);
     }
 
     setTimeout(() => {
@@ -1727,11 +1773,11 @@
     }, 12000);
   }
 
-  async function sendViaRest(chat, clientMsgId, text, temp) {
+  async function sendViaRest(chat, clientMsgId, contentType, content, temp) {
     try {
       const message = await window.HCApi.request('/conversations/' + chat.serverId + '/messages', {
         method: 'POST',
-        body: { clientMsgId, contentType: 'TEXT', content: text }
+        body: { clientMsgId, contentType, content }
       });
       handleAck({
         clientMsgId,
@@ -1747,19 +1793,42 @@
     }
   }
 
-  function sendAiMessage(chat, text) {
+  async function refreshAiHistory() {
+    try {
+      const data = await window.HCApi.request('/ai/history?sessionId=default');
+      const turns = (data && data.turns) || [];
+      if (!turns.length) return;
+      local.aiMessages = turns.map((turn, index) => ({
+        id: 'ai_hist_' + index,
+        self: turn.role === 'user',
+        type: 'text',
+        text: turn.content || '',
+        time: formatTime(turn.createdAt)
+      }));
+      saveLocal();
+    } catch (e) {
+      // AI 未启用/网络失败时保留本地演示消息
+    }
+  }
+
+  async function sendAiMessage(chat, text) {
     local.aiMessages.push({ id: uid('ai'), self: true, type: 'text', text, time: timeNow() });
     saveLocal();
     refreshMessages();
     renderListContent();
-
     setTimeout(() => {
       if (isActiveChat(chat.id)) showTyping(chat);
-    }, 350);
-    setTimeout(() => {
+    }, 200);
+    try {
+      const response = await window.HCApi.request('/ai/chat', {
+        method: 'POST',
+        body: { sessionId: 'default', message: text }
+      });
       removeTyping();
       local.aiMessages.push({
-        id: uid('ai'), self: false, type: 'text', time: timeNow(), text: aiAnswer(text)
+        id: uid('ai'), self: false, type: 'text',
+        text: response.answer || 'AI 没有返回内容',
+        time: timeNow()
       });
       saveLocal();
       if (isActiveChat(chat.id)) {
@@ -1769,7 +1838,19 @@
         chat.unread = (chat.unread || 0) + 1;
         renderListContent();
       }
-    }, 1350);
+    } catch (e) {
+      removeTyping();
+      local.aiMessages.push({
+        id: uid('ai'), self: false, type: 'text',
+        text: 'AI 请求失败：' + (e.message || '请稍后重试'),
+        time: timeNow()
+      });
+      saveLocal();
+      if (isActiveChat(chat.id)) {
+        refreshMessages();
+        renderListContent();
+      }
+    }
   }
 
   function showTyping(chat) {
@@ -1814,11 +1895,83 @@
     return '我理解你的问题了。作为演示版，我可以围绕 IM 架构、消息可靠性、红包并发、Agent（MCP / 知识库 / skills）展开回答。\n你也可以试试：「消息的冷热数据怎么分离？」\n\n（正式版将接入 AgentScope Java + 大模型流式输出）';
   }
 
+  function pickChatAttachment(kind) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = kind === 'IMAGE'
+      ? 'image/jpeg,image/png,image/webp,image/gif'
+      : '.pdf,.zip,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (file) sendServerAttachment(activeChat(), file, kind);
+    };
+    input.click();
+  }
+
+  async function sendServerAttachment(chat, file, kind) {
+    if (!chat || !chat.server) return;
+    const maxBytes = kind === 'IMAGE' ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      toast(kind === 'IMAGE' ? '图片不能超过 5MB' : '文件不能超过 20MB');
+      return;
+    }
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('purpose', kind === 'IMAGE' ? 'CHAT_IMAGE' : 'CHAT_FILE');
+      const uploaded = await window.HCApi.request('/files/upload', {
+        method: 'POST', body: form
+      });
+      const content = JSON.stringify({
+        url: uploaded.url,
+        objectKey: uploaded.objectKey,
+        fileName: file.name,
+        sizeBytes: uploaded.sizeBytes,
+        contentType: uploaded.contentType
+      });
+      const clientMsgId = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      const temp = {
+        id: 'tmp_' + clientMsgId, clientMsgId, self: true,
+        type: kind === 'IMAGE' ? 'image' : 'file',
+        imageUrl: kind === 'IMAGE' ? uploaded.url : '',
+        fileUrl: kind === 'FILE' ? uploaded.url : '',
+        fileName: file.name, fileSize: formatBytes(uploaded.sizeBytes),
+        label: file.name, time: timeNow(), status: '发送中', seq: null
+      };
+      chat.messages = chat.messages || [];
+      chat.messages.push(temp);
+      chat.serverPreview = kind === 'IMAGE' ? '我: [图片]' : '我: [文件] ' + file.name;
+      chat.lastTime = temp.time;
+      messageCache.set(chat.serverId, chat.messages);
+      refreshMessages();
+      renderListContent();
+
+      const sent = wsClient && wsClient.send({
+        type: 'SEND', conversationId: chat.serverId, clientMsgId,
+        contentType: kind, content
+      });
+      if (!sent) {
+        sendViaRest(chat, clientMsgId, kind, content, temp);
+      }
+      setTimeout(() => {
+        if (temp.status === '发送中') {
+          temp.status = '发送超时';
+          if (isActiveChat(chat.id)) refreshMessages();
+        }
+      }, 12000);
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   function sendImage() {
     const chat = activeChat();
     if (!chat) return;
     if (chat.server) {
-      toast('图片消息将在后续版本支持');
+      pickChatAttachment('IMAGE');
       return;
     }
     local.aiMessages.push({
@@ -1835,7 +1988,7 @@
     const chat = activeChat();
     if (!chat) return;
     if (chat.server) {
-      toast('文件消息将在后续版本支持');
+      pickChatAttachment('FILE');
       return;
     }
     const files = [
@@ -2572,6 +2725,24 @@
     }
   }
 
+  async function reportMoment(id) {
+    const reason = prompt('举报原因', '不良内容');
+    if (reason === null) return;
+    const text = reason.trim();
+    if (!text) {
+      toast('请填写举报原因');
+      return;
+    }
+    try {
+      await window.HCApi.request('/moments/' + id + '/report', {
+        method: 'POST', body: { reason: text }
+      });
+      toast('举报已提交');
+    } catch (e) {
+      toast(e.message || '举报失败');
+    }
+  }
+
   async function toggleMomentLike(id) {
     const moment = state.moments.find((item) => item.id === String(id));
     if (!moment) return;
@@ -2836,6 +3007,9 @@
         break;
       case 'delete-moment':
         deleteMoment(element.dataset.moment);
+        break;
+      case 'report-moment':
+        reportMoment(element.dataset.moment);
         break;
       case 'load-more-moments':
         refreshMoments(true).catch((e) => handleLoadError(e));

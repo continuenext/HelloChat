@@ -7,6 +7,8 @@ import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.file.api.dto.FileUploadResponse;
 import com.hellochat.file.application.FileService;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 
 @RestController
@@ -45,12 +48,17 @@ public class FileController {
     @GetMapping("/content")
     public ResponseEntity<byte[]> content(@RequestParam("key") String key) {
         FileService.FileContent content = fileService.content(key);
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(content.contentType()))
                 .contentLength(content.sizeBytes())
                 .cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePublic())
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "sandbox")
-                .body(content.data());
+                .header("Content-Security-Policy", "sandbox");
+        if (content.attachment()) {
+            builder.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                    .filename(content.fileName(), StandardCharsets.UTF_8)
+                    .build().toString());
+        }
+        return builder.body(content.data());
     }
 }

@@ -21,6 +21,8 @@
 | M3.5 钱包与资金闭环 | ✅ 钱包余额 / 演示充值 / 发红包扣款 / 领取入账 / 过期退款 / 定时对账（Kafka 待后续） |
 | M3.6 规则与文件 | ✅ 红包权限规则 / 发送时成员快照 / 定时任务分布式锁 / 后端代理 MinIO 图片上传 |
 | M3.7 会话安全 | ✅ 30 分钟空闲退出 / 切页校验 / 多标签同步 / refresh 24h + 绝对会话 7 天 / WS 重鉴权 |
+| M3.8 聊天附件/朋友圈增强 | ✅ 聊天图片/文件 / 朋友圈通知 / 举报 / 内容审核 / Feed 缓存 |
+| M5 AI 基础 | ⏳ Spring AI + LangChain4j RAG/Skills/记忆已接入；等待可用聊天模型或额度 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -41,16 +43,17 @@ http://<服务器公网IP>/hellochat/
 - WebSocket 实时收发、ACK / 送达 / 已读回执、断线重连
 - 离线消息增量同步
 - 群聊：创建群、邀请成员、群公告、群主/管理员角色、移除成员、退群
-- 通知中心：好友申请/通过、群邀请/移出通知，WebSocket 实时提醒
-- 朋友圈：发布 / 好友时间线 / 点赞 / 评论 / 删除 / 可见性 / 游标分页 / 最多 9 张图片
+- 通知中心：好友申请/通过、群邀请/移出、朋友圈发布/点赞/评论通知，WebSocket 实时提醒
+- 朋友圈：发布 / 好友时间线 / 点赞 / 评论 / 删除 / 可见性 / 游标分页 / 最多 9 张图片 / 举报 / 敏感词审核
+- 聊天消息：文本、红包、图片、文件；图片/文件经后端鉴权上传
 - 红包：群内发普通/拼手气红包、抢红包、领取详情，消息卡片与实时推送；单聊仅普通红包
 - 钱包：余额、演示充值、红包扣款、领取入账、过期退款
-- 图片上传：后端鉴权上传到本机 MinIO，图片经后端只读内容接口访问
+- AI 助手：Spring AI ChatClient + LangChain4j RAG + Skills + Redis 记忆；模型不可用时返回明确降级提示
 
-仍为本地演示（后续里程碑接入）：
+仍为本地演示/待接入：
 
-- AI 助手（M5：AgentScope Java + MCP + 知识库 + Skills）
 - 语音/视频呼叫界面（M4，当前仅交互演示）
+- AI 真实回答依赖可用的 OpenAI 兼容模型和额度
 - 消息全文搜索（Elasticsearch，后续）
 
 ---
@@ -75,7 +78,7 @@ HelloChat/
 │       └── app.js         # UI 与业务逻辑
 ├── scripts/
 │   └── deploy-demo.sh     # 部署原型到 Nginx
-└── backend/               # JDK 21 + Spring Boot 3.3
+└── backend/               # JDK 21 + Spring Boot 3.4.5
     ├── pom.xml            # 父 POM
     ├── docker-compose.yml # MySQL / Redis / MinIO
     ├── scripts/           # dev-up / dev-down / start-app / stop-app
@@ -90,7 +93,8 @@ HelloChat/
     ├── hellochat-wallet/  # 钱包余额、流水、充值、对账
     ├── hellochat-file/    # 图片上传、MinIO 内网存储、只读内容接口
     ├── hellochat-redpacket/ # 红包创建、Redis Lua 领取、退款
-    ├── hellochat-moment/  # 朋友圈、好友 Feed、点赞、评论
+    ├── hellochat-moment/  # 朋友圈、好友 Feed、点赞、评论、举报、Feed 缓存
+    ├── hellochat-ai/      # Spring AI ChatClient、LangChain4j RAG、Skills、记忆
     ├── hellochat-realtime/ # Netty WebSocket、ACK、推送、通知推送
     └── hellochat-app/     # 启动模块、配置、Flyway 迁移
 ```
@@ -110,7 +114,7 @@ Nginx 配置位于 `/etc/nginx/conf.d/default.conf` 的 `/hellochat/` location�
 
 ## 后端快速开始（开发环境）
 
-环境要求：**JDK 21**（AgentScope Java 要求）、Maven 3.9+、Docker Compose v2（本机已安装于 `/opt/jdk21`、`/opt/maven`）。
+环境要求：**JDK 21**、Maven 3.9+、Docker Compose v2（本机已安装于 `/opt/jdk21`、`/opt/maven`）。
 
 ```bash
 cd backend
@@ -134,7 +138,10 @@ node scripts/redpacket-e2e.mjs # 红包并发+钱包扣款/入账（24/24）
 node scripts/redpacket-rules-e2e.mjs # 红包权限/成员快照/单聊规则（14/14）
 node scripts/wallet-e2e.mjs   # 钱包退款+对账+并发扣款（22/22，需要 Docker MySQL）
 node scripts/file-e2e.mjs     # 图片上传/读取/朋友圈图片（11/11）
+node scripts/chat-attachment-e2e.mjs # 聊天图片/文件消息（9/9）
 node scripts/moment-e2e.mjs   # 朋友圈可见性/点赞/评论/分页（20/20）
+node scripts/moment-social-e2e.mjs # 朋友圈通知/举报/审核/缓存（10/10）
+node scripts/ai-e2e.mjs       # AI 状态/RAG/对话/记忆/审核（8/8；真实模型需配置）
 
 # 5. 多实例 / 压测（开发验证用）
 #    第二个实例示例：
@@ -157,7 +164,20 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 
 停止：`bash scripts/stop-app.sh`、`bash scripts/dev-down.sh`（保留数据卷）。
 
-### 已实现接口（M0–M3.6）
+### AI 配置
+
+`backend/.env`（已 gitignore，`start-app.sh` 会自动加载）：
+
+```bash
+AI_API_KEY=你的模型 Key
+AI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+AI_CHAT_MODEL=deepseek-v4-flash
+AI_EMBEDDING_MODEL=text-embedding-v4
+```
+
+> 当前环境已验证 Embedding 和 RAG 可用，但聊天模型账号没有可用模型/免费额度，AI 对话会返回明确的降级提示。配置可用的 OpenAI 兼容模型后即可真实回答。
+
+### 已实现接口（M0–M3.8）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -198,6 +218,12 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 | DELETE | `/api/v1/moments/{id}` | 删除自己的动态 |
 | POST | `/api/v1/moments/{id}/like` | 点赞 / 取消点赞（幂等切换） |
 | POST | `/api/v1/moments/{id}/comments` | 评论 |
+| POST | `/api/v1/moments/{id}/report` | 举报动态 |
+| POST | `/api/v1/ai/chat` | AI 对话（Spring AI + LangChain4j RAG） |
+| GET | `/api/v1/ai/history?sessionId=` | AI 会话记忆 |
+| GET | `/api/v1/ai/search?q=` | 知识库检索 |
+| POST | `/api/v1/ai/knowledge` | 写入知识库（当前内存向量库） |
+| GET | `/api/v1/ai/status` | AI/RAG 状态 |
 | GET | `/api/v1/wallet` | 钱包余额（首次访问自动创建） |
 | GET | `/api/v1/wallet/ledger?beforeId=&limit=` | 钱包流水 |
 | POST | `/api/v1/wallet/recharge` | 演示充值（生产必须关闭） |
@@ -226,12 +252,13 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 
 | 领域 | 选型 |
 |------|------|
-| 后端 | Java 21 · Spring Boot 3.x · Maven 多模块（模块化单体） |
+| 后端 | Java 21 · Spring Boot 3.4.5 · Maven 多模块（模块化单体） |
+| AI | Spring AI 1.0（ChatClient）· LangChain4j 1.1（RAG/Embedding） |
 | 实时通信 | Netty · WebSocket · 多级 ACK |
 | 存储 | MySQL 8 · Redis 7 · MinIO |
 | 异步与搜索（阶段 2） | Transactional Outbox（已落地）· Kafka · Elasticsearch |
 | 服务治理（拆分后） | Nacos · Spring Cloud Gateway |
-| AI | AgentScope Java 2.0.x · MCP · RAG 知识库 · Skills |
+| AI | Spring AI 1.0 · LangChain4j 1.1 · RAG · Skills · Redis 记忆 |
 | 高可用 | Redis 路由 + Pub/Sub 跨实例推送 · 应用层限流 · 热消息缓存 · Prometheus 指标 |
 | 音视频 | WebRTC（1v1 P2P）→ SFU（群通话） |
 | 部署 | Docker Compose · GitHub Actions CI/CD |
@@ -250,8 +277,9 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M3.5 | ✅ 钱包、充值、退款、对账；Kafka、真实支付、ES 搜索待后续 |
 | M3.6 | ✅ 红包规则补强、发送时成员快照、定时任务锁、图片上传 |
 | M3.7 | ✅ 空闲退出、切页校验、多标签同步、绝对会话上限、WS 重鉴权 |
+| M3.8 | ✅ 聊天图片/文件、朋友圈通知/举报/审核/Feed 缓存 |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
-| M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |
+| M5 | ⏳ AI 助手基础链路（Spring AI + LangChain4j RAG/Skills/记忆）；待模型额度 |
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |
 
 详细说明见 `docs/requirements.md` 第 6 节。

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.api.dto.BlacklistResponse;
 import com.hellochat.contact.api.dto.FriendRequestResponse;
@@ -34,19 +35,22 @@ public class ContactService {
     private final UserService userService;
     private final ApplicationEventPublisher eventPublisher;
     private final RateLimitService rateLimitService;
+    private final ContentModerationService moderationService;
 
     public ContactService(FriendRequestMapper friendRequestMapper,
                           FriendMapper friendMapper,
                           BlacklistMapper blacklistMapper,
                           UserService userService,
                           ApplicationEventPublisher eventPublisher,
-                          RateLimitService rateLimitService) {
+                          RateLimitService rateLimitService,
+                          ContentModerationService moderationService) {
         this.friendRequestMapper = friendRequestMapper;
         this.friendMapper = friendMapper;
         this.blacklistMapper = blacklistMapper;
         this.userService = userService;
         this.eventPublisher = eventPublisher;
         this.rateLimitService = rateLimitService;
+        this.moderationService = moderationService;
     }
 
     @Transactional
@@ -71,6 +75,7 @@ public class ContactService {
             throw new BizException(ErrorCode.CONFLICT, "已有待处理的好友申请");
         }
         rateLimitService.check("rl:friend_request:" + fromUserId, 20, Duration.ofHours(1));
+        moderationService.check(message);
 
         FriendRequest request = new FriendRequest();
         request.setFromUserId(fromUserId);

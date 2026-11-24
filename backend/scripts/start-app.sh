@@ -7,6 +7,14 @@ JAR="hellochat-app/target/hellochat-app.jar"
 PID_FILE="logs/app.pid"
 mkdir -p logs
 
+# 本地密钥/模型配置，.env 已在 .gitignore 中
+if [ -f .env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+fi
+
 if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   echo "应用已在运行，PID $(cat "$PID_FILE")"
   exit 0

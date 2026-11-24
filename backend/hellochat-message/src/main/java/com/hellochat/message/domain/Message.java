@@ -10,6 +10,8 @@ import java.time.LocalDateTime;
 public class Message {
 
     public static final String TYPE_TEXT = "TEXT";
+    public static final String TYPE_IMAGE = "IMAGE";
+    public static final String TYPE_FILE = "FILE";
     public static final String TYPE_REDPACKET = "REDPACKET";
 
     @TableId(type = IdType.ASSIGN_ID)

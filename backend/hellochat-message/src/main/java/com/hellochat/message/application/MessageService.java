@@ -1,9 +1,12 @@
 package com.hellochat.message.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.MessageSentEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
 import com.hellochat.message.api.dto.HistoryResponse;
@@ -24,6 +27,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -41,6 +46,8 @@ public class MessageService {
     private final RateLimitService rateLimitService;
     private final ApplicationEventPublisher eventPublisher;
     private final MeterRegistry meterRegistry;
+    private final ObjectMapper objectMapper;
+    private final ContentModerationService moderationService;
     private final int messageRateLimitPerSecond;
 
     public MessageService(MessageMapper messageMapper,
@@ -51,6 +58,8 @@ public class MessageService {
                           RateLimitService rateLimitService,
                           ApplicationEventPublisher eventPublisher,
                           MeterRegistry meterRegistry,
+                          ObjectMapper objectMapper,
+                          ContentModerationService moderationService,
                           @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond) {
         this.messageMapper = messageMapper;
         this.conversationMapper = conversationMapper;
@@ -60,17 +69,67 @@ public class MessageService {
         this.rateLimitService = rateLimitService;
         this.eventPublisher = eventPublisher;
         this.meterRegistry = meterRegistry;
+        this.objectMapper = objectMapper;
+        this.moderationService = moderationService;
         this.messageRateLimitPerSecond = messageRateLimitPerSecond;
     }
 
     @Transactional
     public MessageResponse send(Long userId, Long conversationId, SendMessageRequest request) {
         String type = request.contentType().trim().toUpperCase();
-        if (!Message.TYPE_TEXT.equals(type)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "当前仅支持 TEXT 类型消息");
-        }
+        validateClientContent(userId, type, request.content());
         rateLimitService.check("rl:msg:" + userId, messageRateLimitPerSecond, Duration.ofSeconds(1));
         return sendInternal(userId, conversationId, type, request.content(), request.clientMsgId());
+    }
+
+    private void validateClientContent(Long userId, String type, String content) {
+        if (Message.TYPE_TEXT.equals(type)) {
+            if (content == null || content.isBlank()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "消息内容不能为空");
+            }
+            moderationService.check(content);
+            return;
+        }
+        if (Message.TYPE_IMAGE.equals(type) || Message.TYPE_FILE.equals(type)) {
+            validateAttachment(userId, type, content);
+            return;
+        }
+        throw new BizException(ErrorCode.BAD_REQUEST, "仅支持 TEXT / IMAGE / FILE 类型消息");
+    }
+
+    private void validateAttachment(Long userId, String type, String content) {
+        JsonNode node;
+        try {
+            node = objectMapper.readTree(content);
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "附件消息格式错误");
+        }
+        String objectKey = node.path("objectKey").asText("");
+        String url = node.path("url").asText("");
+        String fileName = node.path("fileName").asText("");
+        String contentType = node.path("contentType").asText("");
+        long sizeBytes = node.path("sizeBytes").asLong(0);
+
+        String prefix = Message.TYPE_IMAGE.equals(type) ? "chat/images/" : "chat/files/";
+        if (!objectKey.startsWith(prefix + userId + "/")) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只能发送自己上传的文件");
+        }
+        String expectedPath = "/api/v1/files/content?key="
+                + URLEncoder.encode(objectKey, StandardCharsets.UTF_8);
+        if (!url.equals(expectedPath) && !url.endsWith(expectedPath)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "附件地址不合法");
+        }
+        if (fileName.isBlank() || fileName.length() > 128) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "文件名不合法");
+        }
+        long maxBytes = Message.TYPE_IMAGE.equals(type) ? 5L * 1024 * 1024 : 20L * 1024 * 1024;
+        if (sizeBytes <= 0 || sizeBytes > maxBytes) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    Message.TYPE_IMAGE.equals(type) ? "图片不能超过 5MB" : "文件不能超过 20MB");
+        }
+        if (Message.TYPE_IMAGE.equals(type) && !contentType.toLowerCase().startsWith("image/")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "图片类型不合法");
+        }
     }
 
     /**

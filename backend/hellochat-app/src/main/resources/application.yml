@@ -29,12 +29,21 @@ spring:
     enabled: true
     locations: classpath:db/migration
     baseline-on-migrate: false
+  ai:
+    openai:
+      # 与 DashScope / DeepSeek 的 OpenAI 兼容接口对齐；没有 Key 时仍可启动，但对话会走降级提示
+      api-key: ${AI_API_KEY:not-configured}
+      base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:deepseek-v4-flash}
+          temperature: 0.6
   jackson:
     default-property-inclusion: non_null
   servlet:
     multipart:
-      max-file-size: 6MB
-      max-request-size: 10MB
+      max-file-size: 21MB
+      max-request-size: 25MB
   lifecycle:
     timeout-per-shutdown-phase: 20s
 
@@ -72,12 +81,24 @@ app:
     reconcile-enabled: ${WALLET_RECONCILE_ENABLED:true}
     reconcile-interval-ms: ${WALLET_RECONCILE_INTERVAL_MS:300000}
     reconcile-initial-delay-ms: ${WALLET_RECONCILE_INITIAL_DELAY_MS:30000}
+  moderation:
+    enabled: ${MODERATION_ENABLED:true}
+    # 逗号分隔；生产建议改为专业内容安全服务
+    banned-words: ${MODERATION_BANNED_WORDS:赌博,诈骗,毒品,色情,暴力,恐怖,代开发票}
+  moment:
+    feed-cache-seconds: ${MOMENT_FEED_CACHE_SECONDS:15}
+  ai:
+    enabled: ${AI_ENABLED:true}
+    embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
+    memory-ttl-seconds: ${AI_MEMORY_TTL_SECONDS:604800}
+    docs-pattern: ${AI_DOCS_PATTERN:classpath*:ai-docs/*.md}
   minio:
     endpoint: ${MINIO_ENDPOINT:http://127.0.0.1:9005}
     access-key: ${MINIO_ACCESS_KEY:hellochat}
     secret-key: ${MINIO_SECRET_KEY:hellochat123}
     bucket: ${MINIO_BUCKET:hellochat-files}
     max-image-bytes: ${MINIO_MAX_IMAGE_BYTES:5242880}
+    max-file-bytes: ${MINIO_MAX_FILE_BYTES:20971520}
   realtime:
     host: ${REALTIME_HOST:127.0.0.1}
     port: ${REALTIME_PORT:8081}

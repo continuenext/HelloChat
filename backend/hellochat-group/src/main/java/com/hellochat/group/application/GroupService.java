@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
 import com.hellochat.group.api.dto.AddGroupMembersRequest;
@@ -42,6 +43,7 @@ public class GroupService {
     private final ConversationService conversationService;
     private final ApplicationEventPublisher eventPublisher;
     private final RateLimitService rateLimitService;
+    private final ContentModerationService moderationService;
 
     public GroupService(GroupMapper groupMapper,
                         GroupMemberMapper groupMemberMapper,
@@ -49,7 +51,8 @@ public class GroupService {
                         ContactService contactService,
                         ConversationService conversationService,
                         ApplicationEventPublisher eventPublisher,
-                        RateLimitService rateLimitService) {
+                        RateLimitService rateLimitService,
+                        ContentModerationService moderationService) {
         this.groupMapper = groupMapper;
         this.groupMemberMapper = groupMemberMapper;
         this.userService = userService;
@@ -57,6 +60,7 @@ public class GroupService {
         this.conversationService = conversationService;
         this.eventPublisher = eventPublisher;
         this.rateLimitService = rateLimitService;
+        this.moderationService = moderationService;
     }
 
     @Transactional
@@ -65,6 +69,7 @@ public class GroupService {
         if (name.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "群名称不能为空");
         }
+        moderationService.check(name);
         List<Long> invited = request.memberIds().stream()
                 .filter(Objects::nonNull)
                 .filter(id -> !id.equals(ownerId))
@@ -141,11 +146,13 @@ public class GroupService {
             if (name.isEmpty()) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "群名称不能为空");
             }
+            moderationService.check(name);
             group.setName(name);
             conversationService.updateName(group.getConversationId(), name);
             changed = true;
         }
         if (request.notice() != null) {
+            moderationService.check(request.notice());
             group.setNotice(request.notice().trim());
             changed = true;
         }
