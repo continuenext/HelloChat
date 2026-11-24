@@ -1814,7 +1814,7 @@
             imagePreviews +
             '<div class="publish-actions">' +
               '<label class="btn-soft sm" for="momentImageInput">添加图片</label>' +
-              '<input id="momentImageInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple>' +
+              '<input id="momentImageInput" class="hidden" type="file" accept=".jpg,.jpeg,.png,.webp,.gif" multiple>' +
               '<select id="momentVisibility" style="border:1px solid var(--line);background:var(--panel-2);color:var(--text);border-radius:9px;padding:6px 8px;font-size:12px">' +
                 '<option value="FRIENDS">好友可见</option><option value="PUBLIC">公开</option><option value="PRIVATE">仅自己</option>' +
               '</select>' +
@@ -2445,15 +2445,21 @@
   function pickChatAttachment(kind) {
     const input = document.createElement('input');
     input.type = 'file';
+    const imageExt = '.jpg,.jpeg,.png,.webp,.gif';
+    // 按扩展名筛选比 MIME 更兼容不同系统的文件对话框
     input.accept = kind === 'IMAGE'
-      ? 'image/jpeg,image/png,image/webp,image/gif'
-      : '.pdf,.zip,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+      ? imageExt
+      : imageExt + ',.pdf,.zip,.txt,.md,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
     input.style.display = 'none';
     document.body.appendChild(input);
     input.onchange = () => {
       const file = input.files && input.files[0];
       input.remove();
-      if (file) sendServerAttachment(activeChat(), file, kind);
+      if (!file) return;
+      // 从“发送文件”入口选择图片时，自动按图片消息发送，展示为缩略图
+      const isImage = String(file.type || '').startsWith('image/')
+        || /\.(jpe?g|png|webp|gif)$/i.test(file.name || '');
+      sendServerAttachment(activeChat(), file, isImage ? 'IMAGE' : 'FILE');
     };
     input.click();
   }

@@ -110,6 +110,10 @@ public class FileService {
         }
         UploadSpec spec = specFor(purpose);
         String contentType = normalizeContentType(file.getContentType());
+        if (contentType.isEmpty() || "application/octet-stream".equals(contentType)) {
+            // 部分系统/浏览器不会为 PNG 等文件提供准确 MIME，按扩展名兜底
+            contentType = contentTypeFromFileName(file.getOriginalFilename(), spec);
+        }
         String extension = spec.extensions().get(contentType);
         if (extension == null) {
             throw new BizException(ErrorCode.BAD_REQUEST,
@@ -198,6 +202,26 @@ public class FileService {
             return "";
         }
         return contentType.split(";")[0].trim().toLowerCase(Locale.ROOT);
+    }
+
+    private String contentTypeFromFileName(String fileName, UploadSpec spec) {
+        if (fileName == null) {
+            return "";
+        }
+        int dot = fileName.lastIndexOf('.');
+        if (dot < 0 || dot == fileName.length() - 1) {
+            return "";
+        }
+        String extension = fileName.substring(dot + 1).trim().toLowerCase(Locale.ROOT);
+        if ("jpeg".equals(extension)) {
+            extension = "jpg";
+        }
+        for (Map.Entry<String, String> entry : spec.extensions().entrySet()) {
+            if (entry.getValue().equals(extension)) {
+                return entry.getKey();
+            }
+        }
+        return "";
     }
 
     private boolean validObjectKey(String objectKey) {
