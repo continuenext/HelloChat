@@ -1922,9 +1922,6 @@
         '<div class="who-sub">好友动态 · 真实数据</div></div></div>' +
         '<div class="chat-actions"><button class="icon-btn" data-action="scroll-publish" title="发布"><svg><use href="#i-edit"/></svg></button></div></header>' +
       '<div class="moments-scroll"><div class="moments-inner">' +
-        '<div class="moments-cover">' + avatarHtml(state.me, 'lg') +
-          '<div><div class="cover-title">' + esc(state.me.name) + '</div>' +
-          '<div class="cover-sub">' + esc(state.me.signature || 'HelloChat 用户') + '</div></div></div>' +
         '<form class="publish-card" id="momentForm">' + avatarHtml(state.me, 'sm') +
           '<div class="publish-body"><textarea id="momentInput" placeholder="这一刻的想法…"></textarea>' +
             imagePreviews +
@@ -2470,8 +2467,10 @@
     ).join('');
 
     return '<div class="settings-view">' +
-      '<header class="chat-head"><div class="who"><div class="who-text"><div class="who-name">设置</div>' +
-        '<div class="who-sub">账号、外观与连接状态</div></div></div></header>' +
+      '<header class="chat-head"><div class="chat-head-left">' +
+        '<button class="icon-btn mobile-back" data-action="mobile-back" aria-label="返回">‹</button>' +
+        '<div class="who"><div class="who-text"><div class="who-name">设置</div>' +
+        '<div class="who-sub">账号、外观与连接状态</div></div></div></div></header>' +
       '<div class="settings-scroll"><div class="settings-inner">' +
         '<div class="profile-card">' + avatarHtml(state.me, 'lg') +
           '<div class="profile-info"><div class="profile-name">' + esc(state.me.name) + '</div>' +
@@ -4754,6 +4753,10 @@
       case 'mobile-back':
         if (messageSelection.active) {
           resetMessageSelection();
+          break;
+        }
+        if (view === 'settings' || view === 'moments') {
+          go('chats');
           break;
         }
         mobileContentOpen = false;
