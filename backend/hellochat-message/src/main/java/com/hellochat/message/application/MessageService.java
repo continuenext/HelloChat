@@ -69,16 +69,29 @@ public class MessageService {
         if (!Message.TYPE_TEXT.equals(type)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "当前仅支持 TEXT 类型消息");
         }
+        rateLimitService.check("rl:msg:" + userId, messageRateLimitPerSecond, Duration.ofSeconds(1));
+        return sendInternal(userId, conversationId, type, request.content(), request.clientMsgId());
+    }
 
+    /**
+     * 红包消息由服务端内部创建，客户端不能伪造 REDPACKET 类型。
+     */
+    @Transactional
+    public MessageResponse sendRedPacket(Long senderId, Long conversationId, Long packetId, String contentJson) {
+        return sendInternal(senderId, conversationId, Message.TYPE_REDPACKET,
+                contentJson, "rp:" + packetId);
+    }
+
+    private MessageResponse sendInternal(Long userId, Long conversationId,
+                                         String type, String content, String clientMsgId) {
         Conversation conversation = requireConversation(conversationId);
         requireMember(conversationId, userId);
-        rateLimitService.check("rl:msg:" + userId, messageRateLimitPerSecond, Duration.ofSeconds(1));
         checkSingleConversationPermission(conversation, userId);
 
         Message existing = messageMapper.selectOne(
                 new LambdaQueryWrapper<Message>()
                         .eq(Message::getSenderId, userId)
-                        .eq(Message::getClientMsgId, request.clientMsgId()));
+                        .eq(Message::getClientMsgId, clientMsgId));
         if (existing != null) {
             return MessageResponse.from(existing);
         }
@@ -90,9 +103,9 @@ public class MessageService {
         message.setConversationId(conversationId);
         message.setSeq(updated.getLastSeq());
         message.setSenderId(userId);
-        message.setClientMsgId(request.clientMsgId());
+        message.setClientMsgId(clientMsgId);
         message.setType(type);
-        message.setContent(request.content());
+        message.setContent(content);
         message.setStatus(0);
         message.setCreatedAt(LocalDateTime.now());
         try {
@@ -101,7 +114,7 @@ public class MessageService {
             Message duplicate = messageMapper.selectOne(
                     new LambdaQueryWrapper<Message>()
                             .eq(Message::getSenderId, userId)
-                            .eq(Message::getClientMsgId, request.clientMsgId()));
+                            .eq(Message::getClientMsgId, clientMsgId));
             if (duplicate != null) {
                 return MessageResponse.from(duplicate);
             }

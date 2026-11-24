@@ -567,6 +567,10 @@ html[data-theme="dark"] .login-card {
   height: 132px; border-radius: 12px;
   display: grid; place-items: center; font-size: 30px; color: #fff;
   box-shadow: 0 6px 16px rgba(30, 45, 80, .12);
+  overflow: hidden;
+}
+.moment-img img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
 }
 .moment-bar { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .moment-btn {

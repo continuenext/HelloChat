@@ -206,6 +206,14 @@ public class ContactService {
                 .eq(Friend::getFriendId, otherUserId)) > 0;
     }
 
+    public List<Long> friendIds(Long userId) {
+        return friendMapper.selectList(new LambdaQueryWrapper<Friend>()
+                        .eq(Friend::getUserId, userId))
+                .stream()
+                .map(Friend::getFriendId)
+                .toList();
+    }
+
     public boolean hasBlocked(Long userId, Long otherUserId) {
         return blacklistMapper.selectCount(new LambdaQueryWrapper<BlacklistEntry>()
                 .eq(BlacklistEntry::getUserId, userId)

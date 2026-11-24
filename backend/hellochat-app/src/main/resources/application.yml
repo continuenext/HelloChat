@@ -52,6 +52,13 @@ app:
   rate-limit:
     # 单用户每秒最多发送消息数；压测时可临时调高
     message-per-second: ${RATE_LIMIT_MSG_PER_SECOND:20}
+  outbox:
+    enabled: ${OUTBOX_ENABLED:true}
+    poll-interval-ms: 1000
+    initial-delay-ms: 5000
+    batch-size: 20
+    max-retries: 10
+    stuck-timeout-seconds: 300
   realtime:
     host: ${REALTIME_HOST:127.0.0.1}
     port: ${REALTIME_PORT:8081}

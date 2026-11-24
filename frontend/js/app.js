@@ -166,7 +166,7 @@
     contacts: { friends: [], requests: [], groups: [] },
     blacklist: [],
     blacklistUsers: [],
-    moments: local.moments,
+    moments: [],
     activeChat: 'c_ai',
     settings: { notifications: local.notifications !== false }
   };
@@ -190,6 +190,8 @@
   let wsClient = null;
   let wsStatus = 'offline';
   let wsEverConnected = false;
+  let momentsLoaded = false;
+  let momentsCursor = null;
 
   /* ---------------- 数据映射 ---------------- */
   function buildAiChat() {
@@ -202,18 +204,65 @@
 
   function mapServerMessage(message) {
     const self = String(message.senderId) === String(state.me.id);
-    return {
+    const base = {
       id: 'm_' + message.id,
       serverMsgId: String(message.id),
       clientMsgId: message.clientMsgId,
       senderId: message.senderId == null ? '' : String(message.senderId),
       seq: Number(message.seq),
       self,
-      type: 'text',
-      text: message.content,
       time: formatTime(message.createdAt),
       createdAt: message.createdAt,
       status: self ? '已发送' : undefined
+    };
+    if (message.type === 'REDPACKET') {
+      let packet = {
+        packetId: null, blessing: '恭喜发财，大吉大利', type: 'LUCKY',
+        count: 0, totalAmountCents: 0, claimed: false
+      };
+      try {
+        const parsed = JSON.parse(message.content);
+        packet = {
+          packetId: parsed.packetId == null ? null : String(parsed.packetId),
+          blessing: parsed.blessing || packet.blessing,
+          type: parsed.type || 'LUCKY',
+          count: Number(parsed.count || 0),
+          totalAmountCents: Number(parsed.totalAmountCents || 0),
+          claimed: false
+        };
+      } catch (e) { /* keep defaults */ }
+      return Object.assign(base, { type: 'redpacket', text: packet.blessing, packet });
+    }
+    return Object.assign(base, { type: 'text', text: message.content });
+  }
+
+  function mapMoment(moment) {
+    const author = moment.author || {};
+    const authorName = author.nickname || author.username || '用户';
+    return {
+      id: String(moment.id),
+      author: {
+        id: String(author.id || ''),
+        name: authorName,
+        username: author.username || '',
+        emoji: firstChar(authorName),
+        color: colorFor(author.id || authorName)
+      },
+      text: moment.content || '',
+      images: (moment.images || []).map((url) => ({ url })),
+      visibility: moment.visibility || 'FRIENDS',
+      time: formatListTime(moment.createdAt),
+      likes: moment.likeUserNames || [],
+      liked: Boolean(moment.likedByMe),
+      likeCount: Number(moment.likeCount || 0),
+      comments: (moment.comments || []).map((comment) => {
+        const commentAuthor = comment.author || {};
+        return {
+          id: String(comment.id),
+          name: commentAuthor.nickname || commentAuthor.username || '用户',
+          text: comment.content || ''
+        };
+      })
     };
   }
 
@@ -243,6 +292,14 @@
     if (last.type === 'TEXT') {
       const prefix = String(last.senderId) === String(state.me.id) ? '我: ' : '';
       return prefix + last.content;
+    }
+    if (last.type === 'REDPACKET') {
+      try {
+        const packet = JSON.parse(last.content);
+        return '[红包] ' + (packet.blessing || '恭喜发财');
+      } catch (e) {
+        return '[红包]';
+      }
     }
     return '[' + (last.type || '消息') + ']';
   }
@@ -428,6 +485,20 @@
         renderDetail();
         renderListContent();
       }
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function refreshMoments(append = false) {
+    try {
+      const cursorPart = append && momentsCursor ? '&beforeId=' + encodeURIComponent(momentsCursor) : '';
+      const data = await window.HCApi.request('/moments/feed?limit=20' + cursorPart);
+      const mapped = (data.moments || []).map(mapMoment);
+      state.moments = append ? state.moments.concat(mapped) : mapped;
+      momentsCursor = data.nextBeforeId == null ? null : String(data.nextBeforeId);
+      momentsLoaded = true;
+      if (view === 'moments') render();
     } catch (e) {
       handleLoadError(e);
     }
@@ -748,6 +819,9 @@
     server.me = me;
     applyMe(me);
     await Promise.all([refreshConversations(), refreshContacts()]);
+    state.moments = [];
+    momentsLoaded = false;
+    momentsCursor = null;
     state.loggedIn = true;
     rebuildChats();
     render();
@@ -808,8 +882,11 @@
       groupCache.clear();
       notifyUnread = 0;
       notifications = [];
+      momentsLoaded = false;
+      momentsCursor = null;
       state.loggedIn = false;
       state.chats = [];
+      state.moments = [];
       state.contacts = { friends: [], requests: [], groups: [] };
       state.blacklist = [];
       state.blacklistUsers = [];
@@ -1138,13 +1215,22 @@
     }
     if (message.type === 'redpacket') {
       const packet = message.packet || {};
-      const stateText = message.self
-        ? '已领取 ' + (packet.claimedCount || 0) + '/' + packet.count
-        : (packet.claimed ? '已领取' : '点击领取');
+      const serverPacket = packet.packetId != null;
+      let stateText;
+      if (message.self && serverPacket) {
+        stateText = '查看详情';
+      } else if (message.self) {
+        stateText = '已领取 ' + (packet.claimedCount || 0) + '/' + packet.count;
+      } else if (packet.claimed) {
+        stateText = '已领取 ¥' + (Number(packet.claimedAmount || 0) / 100).toFixed(2);
+      } else {
+        stateText = '点击领取';
+      }
+      const packetType = (packet.type || '').toUpperCase() === 'NORMAL' ? '普通红包' : '拼手气红包';
       return '<div class="bubble bare"><div class="packet-card" data-action="claim-packet" data-chat="' + chat.id + '" data-msg="' + message.id + '">' +
         '<div class="packet-icon">🧧</div>' +
         '<div><div class="packet-title">' + esc(packet.blessing || '恭喜发财，大吉大利') + '</div>' +
-        '<div class="packet-sub">' + (packet.type === 'lucky' ? '拼手气红包' : '普通红包') + ' · ' + (packet.count || 0) + ' 个</div></div>' +
+        '<div class="packet-sub">' + packetType + ' · ' + (packet.count || 0) + ' 个</div></div>' +
         '<div class="packet-state">' + stateText + '</div>' +
       '</div></div>';
     }
@@ -1207,7 +1293,10 @@
   function momentCardHtml(moment) {
     const images = (moment.images && moment.images.length)
       ? '<div class="moment-images cols-' + Math.min(moment.images.length, 3) + '">' +
-          moment.images.map((image) => '<div class="moment-img" style="background:' + image.grad + '">' + (image.emoji || '🖼️') + '</div>').join('') +
+          moment.images.map((image) => image.url
+            ? '<div class="moment-img"><img src="' + esc(image.url) + '" alt=""></div>'
+            : '<div class="moment-img" style="background:' + image.grad + '">' + (image.emoji || '🖼️') + '</div>'
+          ).join('') +
         '</div>'
       : '';
     const likes = moment.likes.length
@@ -1217,6 +1306,7 @@
       ? '<div class="moment-comments">' + moment.comments.map((comment) =>
           '<div class="moment-comment"><span class="cname">' + esc(comment.name) + '</span>：' + esc(comment.text) + '</div>').join('') + '</div>'
       : '';
+    const isMine = String(moment.author.id) === String(state.me.id);
     return '<article class="moment-card">' +
       '<div class="moment-head">' + avatarHtml(moment.author, 'sm') +
         '<div><div class="moment-name">' + esc(moment.author.name) + '</div><div class="moment-time">' + esc(moment.time) + '</div></div></div>' +
@@ -1225,14 +1315,23 @@
       '<div class="moment-bar">' +
         '<button class="moment-btn ' + (moment.liked ? 'active' : '') + '" data-action="like-moment" data-moment="' + moment.id + '">❤️ ' + (moment.likes.length || '') + '</button>' +
         '<button class="moment-btn" data-action="comment-moment" data-moment="' + moment.id + '">💬 评论</button>' +
+        (isMine ? '<button class="moment-btn" data-action="delete-moment" data-moment="' + moment.id + '">删除</button>' : '') +
       '</div>' + likes + comments +
     '</article>';
   }
 
   function momentsViewHtml() {
+    const feed = !momentsLoaded
+      ? '<div class="empty" style="padding:28px">加载中…</div>'
+      : (state.moments.length
+          ? state.moments.map(momentCardHtml).join('')
+          : '<div class="empty" style="padding:36px"><div class="empty-icon">🌤️</div>还没有动态，发布第一条吧</div>');
+    const loadMore = momentsCursor
+      ? '<div style="text-align:center;padding:12px"><button class="btn-soft" data-action="load-more-moments">加载更多</button></div>'
+      : '';
     return '<div class="moments-view">' +
       '<header class="chat-head"><div class="who"><div class="who-text"><div class="who-name">朋友圈</div>' +
-        '<div class="who-sub">演示数据 · M3 接入真实朋友圈接口</div></div></div>' +
+        '<div class="who-sub">好友动态 · 真实数据</div></div></div>' +
         '<div class="chat-actions"><button class="icon-btn" data-action="scroll-publish" title="发布"><svg><use href="#i-edit"/></svg></button></div></header>' +
       '<div class="moments-scroll"><div class="moments-inner">' +
         '<div class="moments-cover">' + avatarHtml(state.me, 'lg') +
@@ -1240,10 +1339,14 @@
           '<div class="cover-sub">' + esc(state.me.signature || 'HelloChat 用户') + '</div></div></div>' +
         '<form class="publish-card" id="momentForm">' + avatarHtml(state.me, 'sm') +
           '<div class="publish-body"><textarea id="momentInput" placeholder="这一刻的想法…"></textarea>' +
-            '<div class="publish-actions"><span class="publish-hint">本地演示，不会同步到服务器</span>' +
-            '<button class="btn-primary sm" type="submit">发布</button></div></div>' +
+            '<div class="publish-actions">' +
+              '<select id="momentVisibility" style="border:1px solid var(--line);background:var(--panel-2);color:var(--text);border-radius:9px;padding:6px 8px;font-size:12px">' +
+                '<option value="FRIENDS">好友可见</option><option value="PUBLIC">公开</option><option value="PRIVATE">仅自己</option>' +
+              '</select>' +
+              '<span class="publish-hint">支持文字 · 图片上传后续接入</span>' +
+              '<button class="btn-primary sm" type="submit">发布</button></div></div>' +
         '</form>' +
-        state.moments.map(momentCardHtml).join('') +
+        feed + loadMore +
       '</div></div></div>';
   }
 
@@ -1285,14 +1388,14 @@
         '</div>' +
 
         '<div class="setting-card"><h4>数据</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">重置本地演示数据</div><div class="setting-sub">重置 AI 演示与朋友圈内容，不影响账号和聊天记录</div></div>' +
+          '<div class="setting-row"><div><div class="setting-label">重置本地演示数据</div><div class="setting-sub">重置 AI 对话与头像，不影响账号、聊天和朋友圈</div></div>' +
             '<button class="btn-soft danger" data-action="reset-demo">重置</button></div>' +
         '</div>' +
 
         '<div class="setting-card"><h4>关于</h4>' +
-          '<div class="setting-row"><div class="about-line">HelloChat M1 客户端<br>' +
-            'Spring Boot 3 · MyBatis-Plus · MySQL · Redis · Netty WebSocket<br>' +
-            '当前：真实账号 / 好友 / 单聊 / 实时消息 / 离线同步；群聊 M2，朋友圈与红包 M3，AI M5。' +
+          '<div class="setting-row"><div class="about-line">HelloChat M3 客户端<br>' +
+            'Spring Boot 3 · MyBatis-Plus · MySQL · Redis · Netty WebSocket · Outbox<br>' +
+            '当前：好友 / 单聊 / 群聊 / 朋友圈 / 红包 / 实时消息 / 离线同步 / 通知中心；音视频 M4，AI M5。' +
           '</div></div>' +
         '</div>' +
 
@@ -1595,7 +1698,20 @@
     const chat = activeChat();
     if (!chat) return;
     if (chat.server) {
-      toast('红包功能将在 M3 接入真实后端');
+      openModal(
+        '<h3>发红包 · ' + esc(chat.name) + '</h3>' +
+        '<form id="redPacketForm">' +
+          '<div class="field"><label>红包类型</label><select name="type">' +
+            '<option value="LUCKY">拼手气红包</option><option value="NORMAL">普通红包</option></select></div>' +
+          '<div class="field-row">' +
+            '<div class="field"><label>总金额（元）</label><input name="amount" type="number" min="0.01" step="0.01" value="8.88" required></div>' +
+            '<div class="field"><label>红包个数</label><input name="count" type="number" min="1" max="100" step="1" value="5" required></div>' +
+          '</div>' +
+          '<div class="field"><label>祝福语</label><input name="blessing" value="恭喜发财，大吉大利" maxlength="30"></div>' +
+          '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">取消</button>' +
+            '<button type="submit" class="btn-primary">塞钱进红包</button></div>' +
+        '</form>'
+      );
       return;
     }
     openModal(
@@ -1614,9 +1730,13 @@
     );
   }
 
-  function submitRedPacket(form) {
+  async function submitRedPacket(form) {
     const chat = activeChat();
-    if (!chat || chat.server) return;
+    if (!chat) return;
+    if (chat.server) {
+      await submitServerRedPacket(chat, form);
+      return;
+    }
     const data = new FormData(form);
     const amount = Number(data.get('amount'));
     const count = Math.floor(Number(data.get('count')));
@@ -1651,28 +1771,146 @@
     }, 2600);
   }
 
-  function claimPacket(chatId, messageId) {
+  async function submitServerRedPacket(chat, form) {
+    const data = new FormData(form);
+    const amountYuan = Number(data.get('amount'));
+    const count = Math.floor(Number(data.get('count')));
+    const type = String(data.get('type') || 'LUCKY').trim().toUpperCase();
+    const blessing = String(data.get('blessing') || '').trim() || '恭喜发财，大吉大利';
+    const totalAmountCents = Math.round(amountYuan * 100);
+    if (!(totalAmountCents >= 1) || !(count >= 1) || totalAmountCents < count) {
+      toast('金额或个数不合法（每个红包至少 1 分）');
+      return;
+    }
+    try {
+      await window.HCApi.request('/redpackets', {
+        method: 'POST',
+        body: {
+          conversationId: chat.serverId,
+          type,
+          totalAmountCents,
+          count,
+          blessing,
+          clientRequestId: uid('rp')
+        }
+      });
+      closeModal();
+      toast('红包已发出 🧧');
+      await refreshConversations();
+      const current = state.chats.find((item) => item.serverId === chat.serverId);
+      if (current && isActiveChat(current.id)) {
+        await loadMessages(current, false);
+        refreshMessages();
+      }
+      renderListContent();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function showRedPacketDetail(packetId) {
+    try {
+      const detail = await window.HCApi.request('/redpackets/' + packetId);
+      const statusText = detail.status === 'ACTIVE' ? '进行中'
+        : detail.status === 'EMPTY' ? '已领完' : '已过期';
+      const records = (detail.records || []).map((record) =>
+        '<div class="request-row"><div class="request-info">' +
+        '<div class="request-name">' + esc(record.nickname || record.userId) + '</div>' +
+        '<div class="request-msg">' + esc(formatListTime(record.claimedAt)) + '</div></div>' +
+        '<div>¥' + (Number(record.amountCents) / 100).toFixed(2) + '</div></div>'
+      ).join('') || '<div class="empty" style="padding:16px">暂无领取记录</div>';
+      openModal(
+        '<h3>红包详情</h3>' +
+        '<div class="setting-card"><h4>' + esc(detail.blessing) + '</h4>' +
+          '<div class="setting-row"><div class="setting-label">总金额</div>' +
+          '<div>¥' + (Number(detail.totalAmountCents) / 100).toFixed(2) + '</div></div>' +
+          '<div class="setting-row"><div class="setting-label">领取情况</div>' +
+          '<div>' + detail.claimedCount + '/' + detail.totalCount + ' · ' + statusText + '</div></div>' +
+          '<div class="setting-row"><div class="setting-label">已领取金额</div>' +
+          '<div>¥' + (Number(detail.claimedAmountCents) / 100).toFixed(2) + '</div></div>' +
+        '</div>' +
+        '<div class="setting-card"><h4>领取记录</h4>' + records + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>'
+      );
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function claimPacket(chatId, messageId) {
     const chat = state.chats.find((item) => item.id === chatId);
     if (!chat) return;
     const message = (chat.messages || []).find((item) => item.id === messageId);
     if (!message || message.type !== 'redpacket') return;
-    const packet = message.packet;
+    const packet = message.packet || {};
+
+    if (chat.type === 'ai') {
+      if (message.self) {
+        toast('红包已被领取 ' + (packet.claimedCount || 0) + '/' + packet.count);
+        return;
+      }
+      if (packet.claimed) {
+        toast('这个红包你已经领过啦');
+        return;
+      }
+      const share = Math.max(0.01, (packet.amount / packet.count) * (0.6 + Math.random() * 1.1));
+      const amount = Math.min(share, packet.amount).toFixed(2);
+      packet.claimed = true;
+      packet.claimedCount = Math.min(packet.count, (packet.claimedCount || 0) + 1);
+      chat.messages.push({ id: uid('ai'), type: 'system', time: timeNow(), text: '你领取了 HelloChat AI 的红包' });
+      saveLocal();
+      refreshMessages();
+      toast('🧧 抢到 ¥' + amount + '，已存入零钱（演示）');
+      return;
+    }
+
+    if (!packet.packetId) {
+      toast('红包信息缺失，请刷新后重试');
+      return;
+    }
     if (message.self) {
-      toast('红包已被领取 ' + (packet.claimedCount || 0) + '/' + packet.count);
+      await showRedPacketDetail(packet.packetId);
       return;
     }
     if (packet.claimed) {
-      toast('这个红包你已经领过啦');
+      toast('你已经领取过该红包');
       return;
     }
-    const share = Math.max(0.01, (packet.amount / packet.count) * (0.6 + Math.random() * 1.1));
-    const amount = Math.min(share, packet.amount).toFixed(2);
-    packet.claimed = true;
-    packet.claimedCount = Math.min(packet.count, (packet.claimedCount || 0) + 1);
-    chat.messages.push({ id: uid('ai'), type: 'system', time: timeNow(), text: '你领取了 HelloChat AI 的红包' });
-    saveLocal();
-    refreshMessages();
-    toast('🧧 抢到 ¥' + amount + '，已存入零钱（演示）');
+
+    try {
+      const claim = await window.HCApi.request('/redpackets/' + packet.packetId + '/claim', {
+        method: 'POST'
+      });
+      packet.claimed = true;
+      packet.claimedAmount = Number(claim.amountCents);
+      refreshMessages();
+      renderListContent();
+      toast('🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2));
+      refreshConversations().catch(() => {});
+    } catch (e) {
+      if (e.status === 409) {
+        try {
+          const detail = await window.HCApi.request('/redpackets/' + packet.packetId);
+          if (detail.claimedByMe) {
+            packet.claimed = true;
+            packet.claimedAmount = Number(detail.myAmountCents);
+            refreshMessages();
+            renderListContent();
+            toast('你已经领取过 ¥' + (Number(detail.myAmountCents) / 100).toFixed(2));
+            return;
+          }
+          if (detail.status === 'EXPIRED') {
+            toast('红包已过期');
+            return;
+          }
+          if (Number(detail.remainCount) === 0) {
+            toast('红包已被领完');
+            return;
+          }
+        } catch (ignored) { /* fall through */ }
+      }
+      toast(e.message || '领取失败');
+    }
   }
 
   /* ---------------- 群聊操作 ---------------- */
@@ -2043,6 +2281,9 @@
       const input = $('#msgInput');
       if (input) input.focus();
     }
+    if (nextView === 'moments') {
+      refreshMoments().catch((e) => handleLoadError(e));
+    }
   }
 
   function openChat(id) {
@@ -2069,49 +2310,70 @@
   }
 
   /* ---------------- 朋友圈（本地演示） ---------------- */
-  function publishMoment() {
+  async function publishMoment() {
     const text = momentDraft.trim();
     if (!text) {
       toast('写点什么再发布吧');
       return;
     }
-    state.moments.unshift({
-      id: uid('mo'), author: { name: state.me.name, emoji: state.me.emoji, color: state.me.color },
-      time: '刚刚', text, images: [], likes: [], liked: false, comments: []
-    });
-    local.moments = state.moments;
-    saveLocal();
-    momentDraft = '';
-    render();
-    toast('已发布到朋友圈（本地演示）');
-  }
-
-  function toggleMomentLike(id) {
-    const moment = state.moments.find((item) => item.id === id);
-    if (!moment) return;
-    const name = state.me.name;
-    if (moment.liked) {
-      moment.liked = false;
-      moment.likes = moment.likes.filter((item) => item !== name);
-    } else {
-      moment.liked = true;
-      if (!moment.likes.includes(name)) moment.likes.push(name);
+    const visibilityElement = $('#momentVisibility');
+    const visibility = visibilityElement ? visibilityElement.value : 'FRIENDS';
+    try {
+      await window.HCApi.request('/moments', {
+        method: 'POST', body: { content: text, visibility }
+      });
+      momentDraft = '';
+      await refreshMoments();
+      render();
+      toast('已发布到朋友圈');
+    } catch (e) {
+      handleLoadError(e);
     }
-    local.moments = state.moments;
-    saveLocal();
-    render();
   }
 
-  function commentMoment(id) {
-    const moment = state.moments.find((item) => item.id === id);
+  async function toggleMomentLike(id) {
+    const moment = state.moments.find((item) => item.id === String(id));
+    if (!moment) return;
+    try {
+      const result = await window.HCApi.request('/moments/' + id + '/like', { method: 'POST' });
+      moment.liked = Boolean(result.liked);
+      moment.likeCount = Number(result.likeCount || 0);
+      if (moment.liked) {
+        if (!moment.likes.includes(state.me.name)) moment.likes.push(state.me.name);
+      } else {
+        moment.likes = moment.likes.filter((name) => name !== state.me.name);
+      }
+      render();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function commentMoment(id) {
+    const moment = state.moments.find((item) => item.id === String(id));
     if (!moment) return;
     const text = prompt('评论 ' + moment.author.name + ' 的动态：');
     if (!text || !text.trim()) return;
-    moment.comments.push({ name: state.me.name, text: text.trim() });
-    local.moments = state.moments;
-    saveLocal();
-    render();
-    toast('评论已发布（本地演示）');
+    try {
+      await window.HCApi.request('/moments/' + id + '/comments', {
+        method: 'POST', body: { content: text.trim() }
+      });
+      await refreshMoments();
+      toast('评论已发布');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteMoment(id) {
+    if (!confirm('确定删除这条朋友圈吗？')) return;
+    try {
+      await window.HCApi.request('/moments/' + id, { method: 'DELETE' });
+      await refreshMoments();
+      toast('已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
   }
 
   /* ---------------- 通话（演示） ---------------- */
@@ -2328,6 +2590,12 @@
       case 'comment-moment':
         commentMoment(element.dataset.moment);
         break;
+      case 'delete-moment':
+        deleteMoment(element.dataset.moment);
+        break;
+      case 'load-more-moments':
+        refreshMoments(true).catch((e) => handleLoadError(e));
+        break;
       case 'scroll-publish': {
         const input = $('#momentInput');
         if (input) {
@@ -2415,18 +2683,16 @@
   }
 
   async function resetDemo() {
-    if (!confirm('确定重置本地演示数据吗？AI 对话与朋友圈会恢复默认，不影响账号和聊天记录。')) return;
+    if (!confirm('确定重置本地演示数据吗？AI 对话与头像会恢复默认，不影响账号、聊天和朋友圈。')) return;
     local.aiMessages = defaultAiMessages();
-    local.moments = defaultMoments();
     local.meEmoji = '🐳';
     local.notifications = true;
     saveLocal();
-    state.moments = local.moments;
     state.me.emoji = local.meEmoji;
     state.settings.notifications = true;
     await refreshConversations().catch(() => {});
     render();
-    toast('演示数据已重置');
+    toast('本地演示数据已重置');
   }
 
   function setLoginMode(mode) {
