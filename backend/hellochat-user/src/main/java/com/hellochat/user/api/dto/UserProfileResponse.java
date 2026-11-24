@@ -8,7 +8,8 @@ public record UserProfileResponse(
         String nickname,
         String avatarUrl,
         String signature,
-        Integer status
+        Integer status,
+        String role
 ) {
     public static UserProfileResponse from(User user) {
         return new UserProfileResponse(
@@ -17,7 +18,8 @@ public record UserProfileResponse(
                 user.getNickname(),
                 user.getAvatarUrl(),
                 user.getSignature(),
-                user.getStatus()
+                user.getStatus(),
+                user.getPlatformRole() == null ? "USER" : user.getPlatformRole()
         );
     }
 }

@@ -6,7 +6,14 @@ import com.hellochat.ai.api.dto.AiHistoryResponse;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
 import com.hellochat.ai.api.dto.AiStatusResponse;
+import com.hellochat.ai.api.dto.KbChunkResponse;
+import com.hellochat.ai.api.dto.KbCreateRequest;
+import com.hellochat.ai.api.dto.KbDocumentResponse;
+import com.hellochat.ai.api.dto.KbResponse;
+import com.hellochat.ai.api.dto.KbSearchRequest;
+import com.hellochat.ai.api.dto.KbUpdateRequest;
 import com.hellochat.ai.application.AiChatService;
+import com.hellochat.ai.application.KnowledgeBaseService;
 import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
@@ -15,16 +22,21 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -33,9 +45,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AiController {
 
     private final AiChatService aiChatService;
+    private final KnowledgeBaseService knowledgeBaseService;
 
-    public AiController(AiChatService aiChatService) {
+    public AiController(AiChatService aiChatService,
+                        KnowledgeBaseService knowledgeBaseService) {
         this.aiChatService = aiChatService;
+        this.knowledgeBaseService = knowledgeBaseService;
     }
 
     @PostMapping("/chat")
@@ -128,6 +143,88 @@ public class AiController {
                                        @Valid @RequestBody AiKnowledgeRequest request) {
         aiChatService.addKnowledge(requireId(principal), request);
         return ApiResponse.ok();
+    }
+
+    @GetMapping("/kbs")
+    public ApiResponse<List<KbResponse>> knowledgeBases(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ApiResponse.ok(knowledgeBaseService.list(requireId(principal)));
+    }
+
+    @PostMapping("/kbs")
+    public ApiResponse<KbResponse> createKnowledgeBase(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody KbCreateRequest request) {
+        return ApiResponse.ok(knowledgeBaseService.create(requireId(principal), request));
+    }
+
+    @PatchMapping("/kbs/{id}")
+    public ApiResponse<KbResponse> updateKnowledgeBase(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @Valid @RequestBody KbUpdateRequest request) {
+        return ApiResponse.ok(knowledgeBaseService.update(requireId(principal), kbId, request));
+    }
+
+    @DeleteMapping("/kbs/{id}")
+    public ApiResponse<Void> deleteKnowledgeBase(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId) {
+        knowledgeBaseService.delete(requireId(principal), kbId);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/kbs/{id}/documents")
+    public ApiResponse<List<KbDocumentResponse>> documents(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId) {
+        return ApiResponse.ok(knowledgeBaseService.listDocuments(requireId(principal), kbId));
+    }
+
+    @PostMapping("/kbs/{id}/documents")
+    public ApiResponse<KbDocumentResponse> uploadDocument(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "title", required = false) String title) {
+        return ApiResponse.ok(knowledgeBaseService.uploadDocument(
+                requireId(principal), kbId, file, title));
+    }
+
+    @DeleteMapping("/kbs/{id}/documents/{documentId}")
+    public ApiResponse<Void> deleteDocument(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId) {
+        knowledgeBaseService.deleteDocument(requireId(principal), kbId, documentId);
+        return ApiResponse.ok();
+    }
+
+    @PostMapping("/kbs/{id}/documents/{documentId}/reindex")
+    public ApiResponse<KbDocumentResponse> reindexDocument(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId) {
+        return ApiResponse.ok(knowledgeBaseService.reindexDocument(
+                requireId(principal), kbId, documentId));
+    }
+
+    @GetMapping("/kbs/{id}/documents/{documentId}/chunks")
+    public ApiResponse<List<KbChunkResponse>> chunks(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId) {
+        return ApiResponse.ok(knowledgeBaseService.listChunks(
+                requireId(principal), kbId, documentId));
+    }
+
+    @PostMapping("/kbs/{id}/search-test")
+    public ApiResponse<List<com.hellochat.ai.api.dto.AiCitation>> searchTest(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @Valid @RequestBody KbSearchRequest request) {
+        return ApiResponse.ok(knowledgeBaseService.searchInKb(
+                requireId(principal), kbId, request.query(), 5));
     }
 
     private Long requireId(UserPrincipal principal) {

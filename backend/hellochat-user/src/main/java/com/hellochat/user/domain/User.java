@@ -14,6 +14,15 @@ public class User {
     private String avatarUrl;
     private String signature;
     private Integer status;
+    private String platformRole;
+
+    public String getPlatformRole() {
+        return platformRole;
+    }
+
+    public void setPlatformRole(String platformRole) {
+        this.platformRole = platformRole;
+    }
 
     public Long getId() {
         return id;

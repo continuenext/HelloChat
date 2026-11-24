@@ -196,6 +196,8 @@
   let selectedContactId = null;
   let detailOpen = false;
   let mobileContentOpen = false;
+  let kbPollTimer = null;
+  let kbCurrent = null;
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -594,7 +596,8 @@
       name,
       emoji: local.meEmoji || firstChar(name),
       color: ME_COLOR,
-      signature: me.signature || ''
+      signature: me.signature || '',
+      role: me.role || 'USER'
     };
   }
 
@@ -1620,11 +1623,21 @@
   function citationHtml(citations) {
     if (!citations || !citations.length) return '';
     return '<div class="ai-citations"><div class="ai-citations-title">参考资料</div>' +
-      citations.map((citation, index) =>
-        '<div class="ai-citation" title="' + esc(citation.snippet || '') + '">' +
+      citations.map((citation, index) => {
+        const location = captureCitationLocation(citation);
+        return '<div class="ai-citation" title="' + esc(citation.snippet || '') + '">' +
           '<span class="ai-citation-index">' + (index + 1) + '</span>' +
-          '<span class="ai-citation-title">' + esc(citation.title || '知识库') + '</span>' +
-        '</div>').join('') + '</div>';
+          '<span class="ai-citation-title">' + esc(citation.title || '知识库') +
+          (location ? ' · ' + esc(location) : '') + '</span>' +
+        '</div>';
+      }).join('') + '</div>';
+  }
+
+  function captureCitationLocation(citation) {
+    const parts = [];
+    if (citation.pageNo != null) parts.push('第 ' + citation.pageNo + ' 页');
+    if (citation.sectionTitle) parts.push(citation.sectionTitle);
+    return parts.join(' · ');
   }
 
   function bubbleHtml(chat, message) {
@@ -1841,6 +1854,261 @@
       '</div></div></div>';
   }
 
+  /* ---------------- AI 知识库管理 ---------------- */
+  const KB_STATUS_LABELS = {
+    PENDING: '等待处理',
+    PROCESSING: '处理中',
+    READY: '可用',
+    FAILED: '处理失败'
+  };
+
+  function kbStatusTag(status) {
+    const label = KB_STATUS_LABELS[status] || status;
+    const cls = status === 'READY' ? '' : status === 'FAILED' ? 'red' : 'gray';
+    return '<span class="tag ' + cls + '">' + esc(label) + '</span>';
+  }
+
+  async function openKbManager() {
+    if (kbPollTimer) {
+      clearTimeout(kbPollTimer);
+      kbPollTimer = null;
+    }
+    kbCurrent = null;
+    try {
+      const bases = await window.HCApi.request('/ai/kbs');
+      const rows = (bases || []).length
+        ? bases.map((kb) =>
+            '<div class="kb-row"><div class="kb-row-main">' +
+              '<div class="kb-row-title">' + esc(kb.name) + '</div>' +
+              '<div class="kb-row-sub">' + esc(kb.description || '暂无描述') +
+                ' · ' + Number(kb.documentCount || 0) + ' 个文档</div></div>' +
+              '<div class="kb-row-actions">' +
+                '<span class="tag ' + (kb.visibility === 'PRIVATE' ? 'gray' : '') + '">' +
+                  (kb.visibility === 'PRIVATE' ? '私有' : '公开') + '</span>' +
+                '<button class="btn-soft" data-action="open-kb" data-kb="' + kb.id +
+                  '" data-name="' + esc(kb.name) + '">管理</button>' +
+                '<button class="btn-soft danger" data-action="delete-kb" data-kb="' + kb.id +
+                  '" data-name="' + esc(kb.name) + '">删除</button>' +
+              '</div></div>').join('')
+        : '<div class="empty" style="padding:18px">还没有知识库，先创建一个吧</div>';
+      openModal(
+        '<h3>知识库管理</h3>' +
+        '<form id="kbCreateForm" class="kb-create-form">' +
+          '<div class="field"><label>知识库名称</label>' +
+            '<input name="name" maxlength="64" placeholder="例如：产品手册" required></div>' +
+          '<div class="field"><label>描述</label>' +
+            '<input name="description" maxlength="512" placeholder="这个知识库包含什么内容"></div>' +
+          '<div class="field"><label>可见性</label><select name="visibility">' +
+            '<option value="PUBLIC">公开：所有用户可检索</option>' +
+            '<option value="PRIVATE">私有：仅管理员可检索</option></select></div>' +
+          '<div class="modal-actions"><button class="btn-soft" type="button" data-action="modal-close">关闭</button>' +
+            '<button class="btn-primary" type="submit">创建知识库</button></div>' +
+        '</form>' +
+        '<div class="kb-list">' + rows + '</div>'
+      );
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function createKnowledgeBase(form) {
+    const data = new FormData(form);
+    const name = String(data.get('name') || '').trim();
+    if (!name) {
+      toast('请填写知识库名称');
+      return;
+    }
+    try {
+      await window.HCApi.request('/ai/kbs', {
+        method: 'POST',
+        body: {
+          name,
+          description: String(data.get('description') || '').trim(),
+          visibility: String(data.get('visibility') || 'PUBLIC')
+        }
+      });
+      toast('知识库已创建');
+      await openKbManager();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteKnowledgeBase(kbId, name) {
+    if (!confirm('删除知识库「' + (name || '') + '」及其全部文档和向量？')) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbId, { method: 'DELETE' });
+      toast('知识库已删除');
+      await openKbManager();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openKbDetail(kbId, name) {
+    kbCurrent = { id: String(kbId), name: name || '知识库' };
+    try {
+      const documents = await window.HCApi.request('/ai/kbs/' + kbId + '/documents');
+      renderKbDetail(documents || []);
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function renderKbDetail(documents) {
+    if (!kbCurrent || !$('#modalRoot') || $('#modalRoot').classList.contains('hidden')) return;
+    const rows = documents.length
+      ? documents.map((document) => {
+          const busy = document.status === 'PENDING' || document.status === 'PROCESSING';
+          return '<div class="kb-doc-row"><div class="kb-doc-main">' +
+            '<div class="kb-doc-title">' + esc(document.title) + ' ' + kbStatusTag(document.status) + '</div>' +
+            '<div class="kb-doc-sub">' + esc(document.sourceType) + ' · ' +
+              esc(formatBytes(document.sizeBytes || 0)) + ' · ' +
+              Number(document.chunkCount || 0) + ' 个切片 · ' +
+              esc(formatListTime(document.createdAt)) + '</div>' +
+            (document.errorMessage
+              ? '<div class="kb-doc-error">' + esc(document.errorMessage) + '</div>' : '') +
+            '</div><div class="kb-doc-actions">' +
+              '<button class="btn-soft" data-action="kb-doc-chunks" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '">切片</button>' +
+              '<button class="btn-soft" data-action="kb-doc-reindex" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '"' + (busy ? ' disabled' : '') + '>重建索引</button>' +
+              '<button class="btn-soft danger" data-action="kb-doc-delete" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '">删除</button>' +
+            '</div></div>';
+        }).join('')
+      : '<div class="empty" style="padding:18px">还没有文档，上传一个吧</div>';
+    const busy = documents.some((document) =>
+      document.status === 'PENDING' || document.status === 'PROCESSING');
+    openModal(
+      '<h3>知识库 · ' + esc(kbCurrent.name) + '</h3>' +
+      '<div class="kb-toolbar">' +
+        '<button class="btn-soft" type="button" data-action="open-kb-manager">返回列表</button>' +
+        '<span class="kb-hint">支持 PDF / DOCX / MD / TXT，单文件不超过 20MB</span>' +
+      '</div>' +
+      '<form id="kbUploadForm" data-kb="' + kbCurrent.id + '" class="kb-upload-form">' +
+        '<div class="field"><label>选择文档</label>' +
+          '<input id="kbFileInput" name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
+        '<div class="field"><label>文档标题（可选）</label>' +
+          '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
+        '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
+      '</form>' +
+      '<div id="kbDocList" class="kb-doc-list">' + rows + '</div>' +
+      '<form id="kbSearchForm" data-kb="' + kbCurrent.id + '" class="kb-search-form">' +
+        '<div class="kb-search-row"><input name="query" maxlength="2000" placeholder="测试检索这个知识库">' +
+        '<button class="btn-soft" type="submit">检索测试</button></div>' +
+        '<div id="kbSearchResults" class="kb-search-results"></div>' +
+      '</form>' +
+      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>'
+    );
+    if (busy) scheduleKbPoll();
+  }
+
+  function scheduleKbPoll() {
+    if (kbPollTimer) clearTimeout(kbPollTimer);
+    kbPollTimer = setTimeout(async () => {
+      kbPollTimer = null;
+      if (!kbCurrent || !$('#kbDocList')) return;
+      try {
+        const documents = await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/documents');
+        renderKbDetail(documents || []);
+      } catch (e) {
+        // 轮询失败保持当前页面，下一次操作再重试
+      }
+    }, 2500);
+  }
+
+  async function submitKbUpload(form) {
+    const input = form.querySelector('input[name="file"]');
+    const file = input && input.files ? input.files[0] : null;
+    if (!file) {
+      toast('请选择文档');
+      return;
+    }
+    const data = new FormData();
+    data.append('file', file);
+    const title = form.querySelector('input[name="title"]');
+    if (title && title.value.trim()) data.append('title', title.value.trim());
+    try {
+      await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/documents', {
+        method: 'POST', body: data
+      });
+      toast('文档已上传，正在后台解析入库');
+      await openKbDetail(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteKbDocument(kbId, documentId) {
+    if (!confirm('删除这个文档及其全部切片？')) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId,
+        { method: 'DELETE' });
+      toast('文档已删除');
+      await openKbDetail(kbId, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function reindexKbDocument(kbId, documentId) {
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId + '/reindex',
+        { method: 'POST' });
+      toast('已提交重建索引任务');
+      await openKbDetail(kbId, kbCurrent ? kbCurrent.name : '知识库');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openKbChunks(kbId, documentId) {
+    try {
+      const chunks = await window.HCApi.request(
+        '/ai/kbs/' + kbId + '/documents/' + documentId + '/chunks');
+      const rows = (chunks || []).length
+        ? chunks.map((chunk) =>
+            '<div class="kb-chunk"><div class="kb-chunk-head">#' + (chunk.chunkIndex + 1) +
+              (chunk.pageNo ? ' · 第 ' + chunk.pageNo + ' 页' : '') +
+              (chunk.sectionTitle ? ' · ' + esc(chunk.sectionTitle) : '') + '</div>' +
+              '<div class="kb-chunk-text">' + esc(chunk.content) + '</div></div>').join('')
+        : '<div class="empty" style="padding:18px">暂无切片</div>';
+      openModal('<h3>文档切片</h3>' + rows +
+        '<div class="modal-actions"><button class="btn-soft" data-action="open-kb" data-kb="' +
+        kbId + '" data-name="' + esc(kbCurrent ? kbCurrent.name : '知识库') + '">返回</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function submitKbSearch(form) {
+    const input = form.querySelector('input[name="query"]');
+    const query = input ? input.value.trim() : '';
+    if (!query) {
+      toast('请输入检索内容');
+      return;
+    }
+    const box = $('#kbSearchResults');
+    if (box) box.innerHTML = '<div class="kb-hint">检索中…</div>';
+    try {
+      const citations = await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/search-test', {
+        method: 'POST', body: { query }
+      });
+      if (!box) return;
+      box.innerHTML = (citations || []).length
+        ? citations.map((citation, index) =>
+            '<div class="kb-citation"><div class="kb-citation-head">[' + (index + 1) + '] ' +
+              esc(citation.title || '知识库') +
+              (citation.pageNo ? ' · 第 ' + citation.pageNo + ' 页' : '') +
+              (citation.score == null ? '' : ' · ' + Number(citation.score).toFixed(3)) + '</div>' +
+              '<div class="kb-citation-text">' + esc(citation.snippet || '') + '</div></div>').join('')
+        : '<div class="kb-hint">没有命中内容</div>';
+    } catch (e) {
+      if (box) box.innerHTML = '<div class="kb-hint">' + esc(e.message || '检索失败') + '</div>';
+    }
+  }
+
   function settingsViewHtml() {
     const blackRows = state.blacklistUsers.map((entry) =>
       '<div class="blacklist-row"><div class="blacklist-left">' + avatarHtml(entry, 'sm') +
@@ -1860,6 +2128,13 @@
             '<button class="btn-soft" data-action="edit-profile">编辑昵称</button>' +
             '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
           '</div></div>' +
+
+        (state.me.role === 'ADMIN'
+          ? '<div class="setting-card"><h4>AI 知识库</h4>' +
+            '<div class="setting-row"><div><div class="setting-label">知识库管理</div>' +
+              '<div class="setting-sub">上传 PDF / Word / Markdown / TXT，管理切片和重建索引</div></div>' +
+              '<button class="btn-soft" data-action="open-kb-manager">管理</button></div></div>'
+          : '') +
 
         '<div class="setting-card"><h4>钱包</h4>' +
           '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
@@ -3312,6 +3587,10 @@
   }
 
   function closeModal() {
+    if (kbPollTimer) {
+      clearTimeout(kbPollTimer);
+      kbPollTimer = null;
+    }
     const root = $('#modalRoot');
     root.classList.add('hidden');
     root.innerHTML = '';
@@ -4008,6 +4287,24 @@
         saveLocal();
         render();
         break;
+      case 'open-kb-manager':
+        openKbManager();
+        break;
+      case 'open-kb':
+        openKbDetail(element.dataset.kb, element.dataset.name);
+        break;
+      case 'delete-kb':
+        deleteKnowledgeBase(element.dataset.kb, element.dataset.name);
+        break;
+      case 'kb-doc-delete':
+        deleteKbDocument(element.dataset.kb, element.dataset.doc);
+        break;
+      case 'kb-doc-reindex':
+        reindexKbDocument(element.dataset.kb, element.dataset.doc);
+        break;
+      case 'kb-doc-chunks':
+        openKbChunks(element.dataset.kb, element.dataset.doc);
+        break;
       case 'edit-profile':
         editProfile();
         break;
@@ -4126,6 +4423,18 @@
     }
     if (form.id === 'momentForm') {
       publishMoment();
+      return;
+    }
+    if (form.id === 'kbCreateForm') {
+      createKnowledgeBase(form);
+      return;
+    }
+    if (form.id === 'kbUploadForm') {
+      submitKbUpload(form);
+      return;
+    }
+    if (form.id === 'kbSearchForm') {
+      submitKbSearch(form);
       return;
     }
     if (form.id.startsWith('commentForm_')) {

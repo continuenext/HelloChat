@@ -17,7 +17,11 @@ import dev.langchain4j.rag.content.ContentMetadata;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
 import dev.langchain4j.rag.query.Query;
+import dev.langchain4j.store.embedding.EmbeddingMatch;
+import dev.langchain4j.store.embedding.EmbeddingSearchRequest;
+import dev.langchain4j.store.embedding.EmbeddingSearchResult;
 import dev.langchain4j.store.embedding.EmbeddingStore;
+import dev.langchain4j.store.embedding.filter.Filter;
 import dev.langchain4j.store.embedding.pgvector.PgVectorEmbeddingStore;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
@@ -35,7 +39,10 @@ import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
@@ -189,6 +196,165 @@ public class RagService {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "RAG 未启用或向量模型不可用");
         }
         ingest(title, content, true);
+    }
+
+    /**
+     * 仅从用户可访问的知识库中检索；kb_id 使用 pgvector metadata 过滤。
+     */
+    public List<AiCitation> searchInKbs(String query, Collection<Long> kbIds, int max) {
+        if (!ready || embeddingStore == null || query == null || query.isBlank()
+                || kbIds == null || kbIds.isEmpty()) {
+            return List.of();
+        }
+        try {
+            List<String> ids = kbIds.stream().map(String::valueOf).distinct().toList();
+            Filter filter = metadataKey("kb_id").isIn(ids);
+            Embedding queryEmbedding = embeddingModel.embed(query).content();
+            EmbeddingSearchRequest request = EmbeddingSearchRequest.builder()
+                    .queryEmbedding(queryEmbedding)
+                    .maxResults(Math.max(1, max))
+                    .minScore(minScore)
+                    .filter(filter)
+                    .build();
+            EmbeddingSearchResult<TextSegment> result = embeddingStore.search(request);
+            Set<String> seen = new HashSet<>();
+            List<AiCitation> citations = new ArrayList<>();
+            for (EmbeddingMatch<TextSegment> match : result.matches()) {
+                TextSegment segment = match.embedded();
+                if (segment == null || segment.text() == null || segment.text().isBlank()) {
+                    continue;
+                }
+                String chunkId = match.embeddingId();
+                if (chunkId != null && !seen.add(chunkId)) {
+                    continue;
+                }
+                Metadata metadata = segment.metadata();
+                citations.add(new AiCitation(
+                        metadata.getString("document_title") == null
+                                ? "知识库" : metadata.getString("document_title"),
+                        snippet(segment.text()),
+                        match.score(),
+                        parseLong(metadata.getString("document_id")),
+                        parseLong(metadata.getString("kb_id")),
+                        parseInt(metadata.getString("page_no")),
+                        metadata.getString("section_title"),
+                        chunkId));
+            }
+            return citations;
+        } catch (Exception ex) {
+            log.warn("AI KB search failed: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 写入一个知识库文档，返回切片元数据供 MySQL 管理端展示。
+     */
+    public List<IndexedChunk> indexDocument(Long kbId, Long documentId, String title,
+                                            int version, List<KbSection> sections) {
+        if (!ready || embeddingStore == null || embeddingModel == null || splitter == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "向量库未就绪");
+        }
+        deleteDocument(documentId);
+        List<IndexedChunk> chunks = new ArrayList<>();
+        int chunkIndex = 0;
+        for (KbSection section : sections) {
+            if (section == null || section.text() == null || section.text().isBlank()) {
+                continue;
+            }
+            List<TextSegment> split = splitter.split(Document.from(section.text()));
+            List<TextSegment> batch = new ArrayList<>();
+            for (TextSegment segment : split) {
+                Metadata metadata = new Metadata();
+                metadata.put("kb_id", String.valueOf(kbId));
+                metadata.put("document_id", String.valueOf(documentId));
+                metadata.put("document_title", title);
+                metadata.put("version", String.valueOf(version));
+                metadata.put("chunk_index", String.valueOf(chunkIndex));
+                if (section.pageNo() != null) {
+                    metadata.put("page_no", String.valueOf(section.pageNo()));
+                }
+                if (section.title() != null && !section.title().isBlank()) {
+                    metadata.put("section_title", section.title());
+                }
+                batch.add(TextSegment.from(segment.text(), metadata));
+                chunkIndex += 1;
+            }
+            for (int start = 0; start < batch.size(); start += 10) {
+                List<TextSegment> part = batch.subList(start, Math.min(start + 10, batch.size()));
+                List<Embedding> embeddings = embeddingModel.embedAll(part).content();
+                List<String> ids = new ArrayList<>(part.size());
+                for (TextSegment segment : part) {
+                    String identity = documentId + ":" + version + ":"
+                            + segment.metadata().getString("chunk_index");
+                    ids.add(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+                }
+                embeddingStore.addAll(ids, embeddings, part);
+                for (int i = 0; i < part.size(); i++) {
+                    TextSegment segment = part.get(i);
+                    Metadata metadata = segment.metadata();
+                    chunks.add(new IndexedChunk(
+                            Integer.parseInt(metadata.getString("chunk_index")),
+                            parseInt(metadata.getString("page_no")),
+                            metadata.getString("section_title"),
+                            segment.text(),
+                            ids.get(i)));
+                }
+            }
+        }
+        return chunks;
+    }
+
+    public void deleteDocument(Long documentId) {
+        if (!ready || embeddingStore == null) {
+            return;
+        }
+        try {
+            embeddingStore.removeAll(metadataKey("document_id").isEqualTo(String.valueOf(documentId)));
+        } catch (Exception ex) {
+            log.warn("AI KB vector delete failed: documentId={}, error={}", documentId, ex.getMessage());
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "删除文档向量失败");
+        }
+    }
+
+    public void deleteKnowledgeBase(Long kbId) {
+        if (!ready || embeddingStore == null) {
+            return;
+        }
+        try {
+            embeddingStore.removeAll(metadataKey("kb_id").isEqualTo(String.valueOf(kbId)));
+        } catch (Exception ex) {
+            log.warn("AI KB vector delete failed: kbId={}, error={}", kbId, ex.getMessage());
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "删除知识库向量失败");
+        }
+    }
+
+    private Long parseLong(String value) {
+        try {
+            return value == null ? null : Long.valueOf(value);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private Integer parseInt(String value) {
+        try {
+            return value == null ? null : Integer.valueOf(value);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    public record KbSection(String title, Integer pageNo, String text) {
+    }
+
+    public record IndexedChunk(
+            int chunkIndex,
+            Integer pageNo,
+            String sectionTitle,
+            String content,
+            String embeddingId
+    ) {
     }
 
     private void seedBuiltInDocs() {

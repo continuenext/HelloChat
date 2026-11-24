@@ -798,6 +798,54 @@ html[data-theme="dark"] .login-card {
 .blacklist-row:last-child { border-bottom: 0; }
 .blacklist-left { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 
+/* 知识库管理 */
+.kb-create-form {
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--panel-2); margin-bottom: 12px;
+}
+.kb-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+.kb-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); flex-wrap: wrap;
+}
+.kb-row-main { min-width: 0; flex: 1; }
+.kb-row-title { font-size: 14px; font-weight: 600; }
+.kb-row-sub { font-size: 11px; color: var(--muted); margin-top: 3px; }
+.kb-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kb-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.kb-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.kb-upload-form {
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px;
+  background: var(--panel-2); margin-bottom: 12px;
+}
+.kb-upload-form .modal-actions { margin-top: 4px; }
+.kb-doc-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; margin-bottom: 12px; }
+.kb-doc-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); flex-wrap: wrap;
+}
+.kb-doc-main { min-width: 0; flex: 1; }
+.kb-doc-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kb-doc-sub { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.kb-doc-error { font-size: 11px; color: var(--danger); margin-top: 4px; word-break: break-word; }
+.kb-doc-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.kb-search-form { border-top: 1px solid var(--line); padding-top: 10px; }
+.kb-search-row { display: flex; gap: 7px; }
+.kb-search-row input {
+  flex: 1; min-width: 0; padding: 9px 10px; font-size: 13px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); color: var(--text); outline: none;
+}
+.kb-search-results { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
+.kb-citation { padding: 8px 10px; border-radius: 9px; background: var(--panel-2); }
+.kb-citation-head { font-size: 11px; color: var(--primary); font-weight: 600; }
+.kb-citation-text { font-size: 11px; color: var(--muted); line-height: 1.5; margin-top: 3px; }
+.kb-chunk { padding: 9px 11px; border-radius: 10px; background: var(--panel-2); margin-bottom: 7px; }
+.kb-chunk-head { font-size: 11px; color: var(--primary); font-weight: 600; }
+.kb-chunk-text { font-size: 11px; color: var(--muted); line-height: 1.55; margin-top: 4px; white-space: pre-wrap; }
+
 /* ========================= 弹窗 ========================= */
 .modal-root {
   position: fixed; inset: 0; z-index: 120;
@@ -1103,6 +1151,9 @@ html[data-theme="dark"] .login-card {
     bottom: calc(var(--mobile-nav-h) + 100px);
   }
   .invite-qr img { width: 200px; height: 200px; }
+  .kb-row-actions, .kb-doc-actions { justify-content: flex-end; }
+  .kb-search-row { flex-wrap: wrap; }
+  .kb-search-row button { flex: none; }
 }
 
 @media (max-width: 380px) {

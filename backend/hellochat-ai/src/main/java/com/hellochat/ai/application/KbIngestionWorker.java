@@ -1,0 +1,180 @@
+package com.hellochat.ai.application;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.hellochat.ai.domain.KbChunk;
+import com.hellochat.ai.domain.KbDocument;
+import com.hellochat.ai.domain.KbIngestJob;
+import com.hellochat.ai.infrastructure.AiDocumentStorage;
+import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
+import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
+import com.hellochat.ai.infrastructure.mapper.KbIngestJobMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import jakarta.annotation.PreDestroy;
+
+/**
+ * 知识库异步入库 worker：解析原文件、切片、Embedding、写 pgvector 和管理表。
+ */
+@Component
+public class KbIngestionWorker {
+
+    private static final Logger log = LoggerFactory.getLogger(KbIngestionWorker.class);
+
+    private final KbIngestJobMapper jobMapper;
+    private final KbDocumentMapper documentMapper;
+    private final KbChunkMapper chunkMapper;
+    private final AiDocumentStorage storage;
+    private final KbDocumentParser parser;
+    private final RagService ragService;
+    private final int maxAttempts;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "kb-ingest-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicBoolean busy = new AtomicBoolean(false);
+
+    public KbIngestionWorker(KbIngestJobMapper jobMapper,
+                             KbDocumentMapper documentMapper,
+                             KbChunkMapper chunkMapper,
+                             AiDocumentStorage storage,
+                             KbDocumentParser parser,
+                             RagService ragService,
+                             @Value("${app.ai.kb.max-attempts:3}") int maxAttempts) {
+        this.jobMapper = jobMapper;
+        this.documentMapper = documentMapper;
+        this.chunkMapper = chunkMapper;
+        this.storage = storage;
+        this.parser = parser;
+        this.ragService = ragService;
+        this.maxAttempts = Math.max(1, maxAttempts);
+    }
+
+    @Scheduled(fixedDelayString = "${app.ai.kb.worker-interval-ms:2000}",
+            initialDelayString = "${app.ai.kb.worker-initial-delay-ms:5000}")
+    public void poll() {
+        if (!busy.compareAndSet(false, true)) {
+            return;
+        }
+        boolean submitted = false;
+        try {
+            LocalDateTime now = LocalDateTime.now();
+            jobMapper.recoverStuck(now, now.minusMinutes(5));
+            KbIngestJob job = jobMapper.selectNextPending(now);
+            if (job == null || jobMapper.claim(job.getId(), now) == 0) {
+                return;
+            }
+            submitted = true;
+            executor.submit(() -> {
+                try {
+                    process(job);
+                } finally {
+                    busy.set(false);
+                }
+            });
+        } finally {
+            if (!submitted) {
+                busy.set(false);
+            }
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
+    private void process(KbIngestJob job) {
+        KbDocument document = documentMapper.selectById(job.getDocumentId());
+        if (document == null || KbDocument.STATUS_DELETED.equals(document.getStatus())) {
+            finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
+            return;
+        }
+        try {
+            int version = document.getVersion() == null ? 1 : document.getVersion();
+            document.setStatus(KbDocument.STATUS_PROCESSING);
+            document.setErrorMessage(null);
+            document.setUpdatedAt(LocalDateTime.now());
+            documentMapper.updateById(document);
+
+            byte[] bytes = storage.read(document.getObjectKey());
+            List<RagService.KbSection> sections = parser.parse(bytes, document.getSourceType());
+            KbDocument current = documentMapper.selectById(document.getId());
+            if (current == null || KbDocument.STATUS_DELETED.equals(current.getStatus())) {
+                finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
+                return;
+            }
+            List<RagService.IndexedChunk> chunks = ragService.indexDocument(
+                    document.getKbId(), document.getId(), document.getTitle(), version, sections);
+            current = documentMapper.selectById(document.getId());
+            if (current == null || KbDocument.STATUS_DELETED.equals(current.getStatus())) {
+                // 文档在解析期间被删除：撤销刚写入的切片
+                ragService.deleteDocument(document.getId());
+                finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
+                return;
+            }
+
+            chunkMapper.delete(new LambdaQueryWrapper<KbChunk>()
+                    .eq(KbChunk::getDocumentId, document.getId()));
+            for (RagService.IndexedChunk chunk : chunks) {
+                KbChunk row = new KbChunk();
+                row.setId(IdWorker.getId());
+                row.setDocumentId(document.getId());
+                row.setKbId(document.getKbId());
+                row.setChunkIndex(chunk.chunkIndex());
+                row.setPageNo(chunk.pageNo());
+                row.setSectionTitle(chunk.sectionTitle());
+                row.setContent(chunk.content());
+                row.setEmbeddingId(chunk.embeddingId());
+                row.setTokenCount(Math.max(1, chunk.content().length() / 4));
+                row.setCreatedAt(LocalDateTime.now());
+                chunkMapper.insert(row);
+            }
+            document.setChunkCount(chunks.size());
+            document.setStatus(KbDocument.STATUS_READY);
+            document.setUpdatedAt(LocalDateTime.now());
+            documentMapper.updateById(document);
+            finishJob(job, KbIngestJob.STATUS_SUCCESS, null);
+            log.info("kb document indexed: documentId={}, chunks={}", document.getId(), chunks.size());
+        } catch (Throwable ex) {
+            String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            if (error.length() > 500) {
+                error = error.substring(0, 500);
+            }
+            document.setErrorMessage(error);
+            document.setUpdatedAt(LocalDateTime.now());
+            int attempts = (job.getAttempts() == null ? 0 : job.getAttempts()) + 1;
+            if (attempts >= maxAttempts) {
+                document.setStatus(KbDocument.STATUS_FAILED);
+                finishJob(job, KbIngestJob.STATUS_FAILED, error);
+            } else {
+                document.setStatus(KbDocument.STATUS_PENDING);
+                job.setStatus(KbIngestJob.STATUS_PENDING);
+                job.setNextRetryAt(LocalDateTime.now().plusSeconds(30L));
+                job.setErrorMessage(error);
+                job.setUpdatedAt(LocalDateTime.now());
+                jobMapper.updateById(job);
+            }
+            documentMapper.updateById(document);
+            log.warn("kb document indexing failed: documentId={}, error={}",
+                    document.getId(), error);
+        }
+    }
+
+    private void finishJob(KbIngestJob job, int status, String error) {
+        job.setStatus(status);
+        job.setErrorMessage(error);
+        job.setUpdatedAt(LocalDateTime.now());
+        jobMapper.updateById(job);
+    }
+}

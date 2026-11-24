@@ -48,6 +48,23 @@ public class UserService {
         return id == null ? null : userMapper.selectById(id);
     }
 
+    public boolean isAdmin(Long id) {
+        User user = findByIdOrNull(id);
+        return user != null && "ADMIN".equalsIgnoreCase(user.getPlatformRole());
+    }
+
+    public void setPlatformRole(String username, String role) {
+        User user = findByUsername(username);
+        if (user == null || role == null) {
+            return;
+        }
+        if (!"ADMIN".equalsIgnoreCase(role) && !"USER".equalsIgnoreCase(role)) {
+            return;
+        }
+        user.setPlatformRole(role.toUpperCase());
+        userMapper.updateById(user);
+    }
+
     public User findByUsername(String username) {
         return userMapper.selectOne(
                 new LambdaQueryWrapper<User>().eq(User::getUsername, username));

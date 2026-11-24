@@ -58,6 +58,11 @@ const suffix = Date.now();
 const registered = await api('POST', '/auth/register', null,
   { username: 'ai_e2e_' + suffix, password: 'aipass123', nickname: 'AIE2E' });
 const token = registered.json.data.accessToken;
+const adminLogin = await api('POST', '/auth/login', null, {
+  account: process.env.ADMIN_ACCOUNT || 'demo001',
+  password: process.env.ADMIN_PASSWORD || 'demo123456'
+});
+const adminToken = adminLogin.json?.data?.accessToken || token;
 
 try {
   const status = await api('GET', '/ai/status', token);
@@ -68,14 +73,21 @@ try {
   check('MCP 至少加载 2 个工具', (status.json?.data?.mcpTools || []).length >= 2,
     JSON.stringify(status.json?.data?.mcpTools));
 
-  const knowledge = await api('POST', '/ai/knowledge', token, {
-    title: '测试知识', content: 'HelloChat 红包使用 Redis Lua 原子领取，不会超发。'
+  const denied = await api('POST', '/ai/knowledge', token, {
+    title: '普通用户知识', content: '普通用户不应该能写入全局知识库。'
   });
-  check('知识库写入成功', knowledge.json?.code === 0, JSON.stringify(knowledge.json?.message));
+  check('普通用户不能写全局知识库', denied.status === 403, String(denied.status));
 
-  const search = await api('GET', '/ai/search?q=' + encodeURIComponent('红包会不会超发'), token);
+  const legacyMarker = 'LEGACY-RAG-' + suffix;
+  const knowledge = await api('POST', '/ai/knowledge', adminToken, {
+    title: '测试知识',
+    content: 'HelloChat 旧版全局知识测试标记：' + legacyMarker
+  });
+  check('管理员知识库写入成功', knowledge.json?.code === 0, JSON.stringify(knowledge.json?.message));
+
+  const search = await api('GET', '/ai/search?q=' + encodeURIComponent(legacyMarker), adminToken);
   check('LangChain4j RAG 检索命中',
-    (search.json?.data?.hits || []).some((hit) => hit.includes('Lua') || hit.includes('超发')),
+    (search.json?.data?.hits || []).some((hit) => hit.includes(legacyMarker)),
     JSON.stringify(search.json?.data));
 
   const chat = await api('POST', '/ai/chat', token, {

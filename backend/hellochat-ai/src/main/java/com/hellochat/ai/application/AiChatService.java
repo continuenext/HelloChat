@@ -39,6 +39,7 @@ public class AiChatService {
 
     private final ChatClient chatClient;
     private final RagService ragService;
+    private final KnowledgeBaseService knowledgeBaseService;
     private final SkillService skillService;
     private final AiTools aiTools;
     private final AiMemoryStore memoryStore;
@@ -52,6 +53,7 @@ public class AiChatService {
 
     public AiChatService(ChatClient chatClient,
                          RagService ragService,
+                         KnowledgeBaseService knowledgeBaseService,
                          SkillService skillService,
                          AiTools aiTools,
                          AiMemoryStore memoryStore,
@@ -63,6 +65,7 @@ public class AiChatService {
                          @Value("${spring.ai.openai.chat.options.model:unknown}") String modelName) {
         this.chatClient = chatClient;
         this.ragService = ragService;
+        this.knowledgeBaseService = knowledgeBaseService;
         this.skillService = skillService;
         this.aiTools = aiTools;
         this.memoryStore = memoryStore;
@@ -148,10 +151,20 @@ public class AiChatService {
     public AiSearchResponse search(Long userId, String query) {
         moderationService.check(query);
         rateLimitService.check("rl:ai_search:" + userId, 60, Duration.ofMinutes(1));
-        return new AiSearchResponse(ragService.search(query));
+        List<AiCitation> citations = knowledgeBaseService.searchForUser(userId, query, 8);
+        if (citations.isEmpty()) {
+            return new AiSearchResponse(ragService.search(query));
+        }
+        return new AiSearchResponse(citations.stream().map(AiCitation::snippet).toList());
     }
 
+    /**
+     * 兼容旧文字知识接口，仅管理员可写；新知识库请使用 /ai/kbs 文档接口。
+     */
     public void addKnowledge(Long userId, AiKnowledgeRequest request) {
+        if (!knowledgeBaseService.isAdmin(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "需要管理员权限");
+        }
         moderationService.check(request.content());
         rateLimitService.check("rl:ai_knowledge:" + userId, 10, Duration.ofHours(1));
         ragService.addDocument(request.title().trim(), request.content().trim());
@@ -167,17 +180,22 @@ public class AiChatService {
         rateLimitService.check("rl:ai_chat:" + userId, 20, Duration.ofMinutes(1));
 
         List<AiChatTurn> history = memoryStore.history(userId, sessionId, 20);
-        List<AiCitation> citations = ragService.searchWithCitations(message);
+        List<AiCitation> citations = knowledgeBaseService.searchForUser(userId, message, 4);
+        if (citations.isEmpty()) {
+            // 兼容内置 FAQ / 旧文字知识；新文档统一走知识库权限检索
+            citations = ragService.searchWithCitations(message);
+        }
         String system = buildSystemPrompt(citations);
         String prompt = buildPrompt(history, message);
-        return new Prepared(sessionId, message, system, prompt, citations);
+        return new Prepared(userId, sessionId, message, system, prompt, citations);
     }
 
     private ChatClient.ChatClientRequestSpec requestSpec(Prepared prepared) {
         ChatClient.ChatClientRequestSpec spec = chatClient.prompt()
                 .system(prepared.system())
                 .user(prepared.prompt())
-                .tools(aiTools);
+                .tools(aiTools)
+                .toolContext(java.util.Map.of("userId", prepared.userId()));
         ToolCallback[] mcpCallbacks = mcpToolCatalog.callbacks();
         if (mcpCallbacks.length > 0) {
             spec = spec.toolCallbacks(mcpCallbacks);
@@ -222,8 +240,14 @@ public class AiChatService {
             for (int i = 0; i < citations.size(); i++) {
                 AiCitation citation = citations.get(i);
                 system.append('[').append(i + 1).append("] 来源《")
-                        .append(citation.title()).append("》\n")
-                        .append(citation.snippet()).append('\n');
+                        .append(citation.title()).append('》');
+                if (citation.pageNo() != null) {
+                    system.append(" 第").append(citation.pageNo()).append("页");
+                }
+                if (citation.sectionTitle() != null && !citation.sectionTitle().isBlank()) {
+                    system.append(" ").append(citation.sectionTitle());
+                }
+                system.append('\n').append(citation.snippet()).append('\n');
             }
         }
         return system.toString();
@@ -248,6 +272,7 @@ public class AiChatService {
     }
 
     private record Prepared(
+            Long userId,
             String sessionId,
             String userMessage,
             String system,

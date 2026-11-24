@@ -1,8 +1,11 @@
 package com.hellochat.ai.application;
 
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Component;
+
+import java.util.List;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -12,20 +15,43 @@ import java.util.List;
 public class AiTools {
 
     private final RagService ragService;
+    private final KnowledgeBaseService knowledgeBaseService;
     private final SkillService skillService;
 
-    public AiTools(RagService ragService, SkillService skillService) {
+    public AiTools(RagService ragService, KnowledgeBaseService knowledgeBaseService,
+                   SkillService skillService) {
         this.ragService = ragService;
+        this.knowledgeBaseService = knowledgeBaseService;
         this.skillService = skillService;
     }
 
     @Tool(name = "searchKnowledge", description = "检索 HelloChat 内部知识库，回答产品、功能、架构问题时优先调用")
     public String searchKnowledge(
-            @ToolParam(description = "要检索的问题或关键词") String query) {
+            @ToolParam(description = "要检索的问题或关键词") String query,
+            ToolContext toolContext) {
         if (!ragService.isReady()) {
             return "知识库当前未启用";
         }
-        List<String> hits = ragService.search(query);
+        Long userId = null;
+        if (toolContext != null) {
+            Object value = toolContext.getContext().get("userId");
+            if (value instanceof Number number) {
+                userId = number.longValue();
+            } else if (value != null) {
+                try {
+                    userId = Long.valueOf(value.toString());
+                } catch (NumberFormatException ignored) {
+                    // fall back to legacy search
+                }
+            }
+        }
+        List<String> hits = userId == null
+                ? List.of()
+                : knowledgeBaseService.searchForUser(userId, query, 4)
+                        .stream().map(citation -> citation.snippet()).toList();
+        if (hits.isEmpty()) {
+            hits = ragService.search(query);
+        }
         if (hits.isEmpty()) {
             return "知识库没有找到相关内容";
         }
