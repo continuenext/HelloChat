@@ -57,10 +57,18 @@ try {
   check('作者收到点赞通知',
     (likeNotices.json?.data || []).some((n) => n.type === 'MOMENT_LIKE'));
 
-  await api('POST', '/moments/' + mid + '/comments', B.token, { content: '确实不错' });
+  const comment = await api('POST', '/moments/' + mid + '/comments', B.token, { content: '确实不错' });
   const commentNotices = await api('GET', '/notifications', A.token);
   check('作者收到评论通知',
     (commentNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'));
+
+  const reply = await api('POST', '/moments/' + mid + '/comments', A.token, {
+    content: '谢谢你的评论', replyToUserId: B.id
+  });
+  check('回复评论成功', reply.json?.code === 0, JSON.stringify(reply.json?.message));
+  const replyNotices = await api('GET', '/notifications', B.token);
+  check('被回复人收到评论通知',
+    (replyNotices.json?.data || []).some((n) => n.type === 'MOMENT_COMMENT'));
 
   const report = await api('POST', '/moments/' + mid + '/report', B.token, { reason: '测试举报' });
   check('举报成功', report.json?.code === 0, JSON.stringify(report.json?.message));

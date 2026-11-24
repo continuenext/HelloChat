@@ -420,8 +420,10 @@
         const commentAuthor = comment.author || {};
         return {
           id: String(comment.id),
+          userId: String(commentAuthor.id || ''),
           name: commentAuthor.nickname || commentAuthor.username || '用户',
-          text: comment.content || ''
+          text: comment.content || '',
+          replyToUserId: comment.replyToUserId == null ? '' : String(comment.replyToUserId)
         };
       })
     };
@@ -1495,7 +1497,8 @@
     const images = (moment.images && moment.images.length)
       ? '<div class="moment-images cols-' + Math.min(moment.images.length, 3) + '">' +
           moment.images.map((image) => image.url
-            ? '<div class="moment-img"><img src="' + esc(image.url) + '" alt=""></div>'
+            ? '<div class="moment-img" data-action="preview-image" data-url="' + esc(image.url) + '">' +
+              '<img src="' + esc(image.url) + '" alt=""></div>'
             : '<div class="moment-img" style="background:' + image.grad + '">' + (image.emoji || '🖼️') + '</div>'
           ).join('') +
         '</div>'
@@ -1504,8 +1507,19 @@
       ? '<div class="moment-likes">❤️ ' + moment.likes.map((name) => esc(name)).join('、') + '</div>'
       : '';
     const comments = moment.comments.length
-      ? '<div class="moment-comments">' + moment.comments.map((comment) =>
-          '<div class="moment-comment"><span class="cname">' + esc(comment.name) + '</span>：' + esc(comment.text) + '</div>').join('') + '</div>'
+      ? '<div class="moment-comments">' + moment.comments.map((comment) => {
+          const replyName = comment.replyToUserId
+            ? (comment.replyToUserId === String(moment.author.id)
+                ? moment.author.name
+                : (moment.comments.find((item) => item.userId === comment.replyToUserId) || {}).name)
+            : '';
+          return '<div class="moment-comment"><div class="comment-body">' +
+            '<span class="cname">' + esc(comment.name) + '</span>' +
+            (replyName ? '<span class="reply-to"> 回复 ' + esc(replyName) + '</span>' : '') +
+            '：' + esc(comment.text) + '</div>' +
+            '<button class="comment-reply" data-action="reply-comment" data-moment="' + moment.id +
+            '" data-user="' + esc(comment.userId) + '" data-name="' + esc(comment.name) + '">回复</button></div>';
+        }).join('') + '</div>'
       : '';
     const isMine = String(moment.author.id) === String(state.me.id);
     return '<article class="moment-card">' +
@@ -2764,20 +2778,36 @@
     }
   }
 
-  async function commentMoment(id) {
+  async function commentMoment(id, replyToUserId, replyToName) {
     const moment = state.moments.find((item) => item.id === String(id));
     if (!moment) return;
-    const text = prompt('评论 ' + moment.author.name + ' 的动态：');
+    const label = replyToName ? '回复 ' + replyToName + '：' : '评论 ' + moment.author.name + ' 的动态：';
+    const text = prompt(label);
     if (!text || !text.trim()) return;
     try {
+      const body = { content: text.trim() };
+      if (replyToUserId) body.replyToUserId = Number(replyToUserId);
       await window.HCApi.request('/moments/' + id + '/comments', {
-        method: 'POST', body: { content: text.trim() }
+        method: 'POST', body
       });
       await refreshMoments();
-      toast('评论已发布');
+      toast(replyToName ? '回复已发布' : '评论已发布');
     } catch (e) {
       handleLoadError(e);
     }
+  }
+
+  function replyComment(momentId, userId, name) {
+    commentMoment(momentId, userId, name);
+  }
+
+  function openImagePreview(url) {
+    if (!url) return;
+    openModal(
+      '<h3>图片预览</h3>' +
+      '<div class="image-preview-wrap"><img class="image-preview" src="' + esc(url) + '" alt=""></div>' +
+      '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">关闭</button></div>'
+    );
   }
 
   async function deleteMoment(id) {
@@ -3013,6 +3043,12 @@
         break;
       case 'report-moment':
         reportMoment(element.dataset.moment);
+        break;
+      case 'reply-comment':
+        replyComment(element.dataset.moment, element.dataset.user, element.dataset.name);
+        break;
+      case 'preview-image':
+        openImagePreview(element.dataset.url);
         break;
       case 'load-more-moments':
         refreshMoments(true).catch((e) => handleLoadError(e));
