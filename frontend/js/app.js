@@ -1658,10 +1658,11 @@
     }
     if (message.type === 'image') {
       if (message.imageUrl) {
-        return '<div class="bubble bare"><a class="img-link" href="' + esc(message.imageUrl) +
-          '" target="_blank" rel="noopener"><div class="img-card">' +
+        return '<div class="bubble bare"><div class="img-link" role="button" tabindex="0"' +
+          ' data-action="preview-image" data-url="' + esc(message.imageUrl) +
+          '" title="查看大图"><div class="img-card">' +
           '<img src="' + esc(message.imageUrl) + '" alt="' + esc(message.label || '图片') + '">' +
-          '<span class="img-label">' + esc(message.label || '图片') + '</span></div></a></div>';
+          '<span class="img-label">' + esc(message.label || '图片') + '</span></div></div></div>';
       }
       return '<div class="bubble bare"><div class="img-card" style="background:' + (message.grad || IMG_GRADS[0]) + '">' +
         '<span>' + esc(message.emoji || '🖼️') + '</span><span class="img-label">' + esc(message.label || '图片') + '</span></div></div>';
