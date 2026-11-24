@@ -690,10 +690,28 @@ html[data-theme="dark"] .login-card {
 .moment-images.cols-1 .moment-img img {
   height: auto; max-height: 420px; object-fit: contain;
 }
-.image-preview-wrap { text-align: center; }
+.image-preview-wrap { position: relative; text-align: center; }
 .image-preview {
   max-width: 100%; max-height: 70vh; object-fit: contain;
   border-radius: 12px; background: var(--panel-2);
+}
+.image-preview-close {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  display: flex; align-items: center; justify-content: center;
+  width: 38px; height: 38px; padding: 0;
+  border: 1px solid rgba(255, 255, 255, .22); border-radius: 50%;
+  background: rgba(15, 22, 38, .68); color: #fff;
+  font-size: 26px; line-height: 1; cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-tap-highlight-color: transparent;
+}
+.image-preview-close:hover { background: rgba(15, 22, 38, .86); }
+.image-preview-close:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 2px;
+}
+@media (max-width: 900px) {
+  .image-preview { max-height: 66vh; max-height: 66dvh; }
+  .image-preview-close { top: 6px; right: 6px; width: 42px; height: 42px; }
 }
 .moment-upload-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));

@@ -4196,7 +4196,9 @@
     if (!url) return;
     openModal(
       '<h3>图片预览</h3>' +
-      '<div class="image-preview-wrap"><img class="image-preview" src="' + esc(url) + '" alt=""></div>' +
+      '<div class="image-preview-wrap">' +
+        '<button type="button" class="image-preview-close" data-action="modal-close" aria-label="关闭图片预览">×</button>' +
+        '<img class="image-preview" src="' + esc(url) + '" alt=""></div>' +
       '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">关闭</button></div>'
     );
   }
