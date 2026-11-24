@@ -1,5 +1,6 @@
 package com.hellochat.wallet.application;
 
+import com.hellochat.common.lock.DistributedJobLock;
 import com.hellochat.wallet.infrastructure.mapper.WalletReconciliationMapper;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -9,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -23,15 +25,18 @@ public class WalletReconciliationService {
     private static final Logger log = LoggerFactory.getLogger(WalletReconciliationService.class);
 
     private final WalletReconciliationMapper mapper;
+    private final DistributedJobLock jobLock;
     private final boolean enabled;
     private final Counter balanceMismatchCounter;
     private final Counter packetMismatchCounter;
     private final Counter uncreditedClaimCounter;
 
     public WalletReconciliationService(WalletReconciliationMapper mapper,
+                                       DistributedJobLock jobLock,
                                        MeterRegistry meterRegistry,
                                        @Value("${app.wallet.reconcile-enabled:true}") boolean enabled) {
         this.mapper = mapper;
+        this.jobLock = jobLock;
         this.enabled = enabled;
         this.balanceMismatchCounter = Counter.builder("hellochat.wallet.reconcile.mismatch")
                 .tag("type", "balance").register(meterRegistry);
@@ -48,6 +53,10 @@ public class WalletReconciliationService {
         if (!enabled) {
             return;
         }
+        jobLock.run("wallet-reconcile", Duration.ofMinutes(4), this::doReconcile);
+    }
+
+    private void doReconcile() {
         try {
             Report report = reconcile();
             if (!report.balanceMismatchUserIds().isEmpty()) {

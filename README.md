@@ -19,6 +19,7 @@
 | M2.5 高可用基座 | ✅ WS 多实例路由 / 跨实例推送 / 限流 / 热消息缓存 / Prometheus 指标 |
 | M3 朋友圈与红包 | ✅ 朋友圈 Feed / 点赞评论 / 红包 Lua 原子领取 / Transactional Outbox |
 | M3.5 钱包与资金闭环 | ✅ 钱包余额 / 演示充值 / 发红包扣款 / 领取入账 / 过期退款 / 定时对账（Kafka 待后续） |
+| M3.6 规则与文件 | ✅ 红包权限规则 / 发送时成员快照 / 定时任务分布式锁 / 后端代理 MinIO 图片上传 |
 | 安全基线 | ✅ 见 `docs/security.md`（含待处理风险） |
 
 ### Web 客户端
@@ -40,15 +41,15 @@ http://<服务器公网IP>/hellochat/
 - 离线消息增量同步
 - 群聊：创建群、邀请成员、群公告、群主/管理员角色、移除成员、退群
 - 通知中心：好友申请/通过、群邀请/移出通知，WebSocket 实时提醒
-- 朋友圈：发布 / 好友时间线 / 点赞 / 评论 / 删除 / 可见性 / 游标分页
-- 红包：群内发普通/拼手气红包、抢红包、领取详情，消息卡片与实时推送
+- 朋友圈：发布 / 好友时间线 / 点赞 / 评论 / 删除 / 可见性 / 游标分页 / 最多 9 张图片
+- 红包：群内发普通/拼手气红包、抢红包、领取详情，消息卡片与实时推送；单聊仅普通红包
 - 钱包：余额、演示充值、红包扣款、领取入账、过期退款
+- 图片上传：后端鉴权上传到本机 MinIO，图片经后端只读内容接口访问
 
 仍为本地演示（后续里程碑接入）：
 
 - AI 助手（M5：AgentScope Java + MCP + 知识库 + Skills）
 - 语音/视频呼叫界面（M4，当前仅交互演示）
-- 图片/文件上传（MinIO 预签名，后续）
 - 消息全文搜索（Elasticsearch，后续）
 
 ---
@@ -86,6 +87,7 @@ HelloChat/
     ├── hellochat-notify/  # 站内通知持久化与通知中心
     ├── hellochat-outbox/  # Transactional Outbox、SKIP LOCKED 派发、重试/死信
     ├── hellochat-wallet/  # 钱包余额、流水、充值、对账
+    ├── hellochat-file/    # 图片上传、MinIO 内网存储、只读内容接口
     ├── hellochat-redpacket/ # 红包创建、Redis Lua 领取、退款
     ├── hellochat-moment/  # 朋友圈、好友 Feed、点赞、评论
     ├── hellochat-realtime/ # Netty WebSocket、ACK、推送、通知推送
@@ -127,7 +129,9 @@ node scripts/ws-e2e.mjs       # WebSocket：ACK / PUSH / 送达 / 已读 / 心�
 node scripts/group-e2e.mjs    # 群聊+通知：建群/群消息/角色/移除/通知（36/36）
 node scripts/hot-cache-e2e.mjs # 热消息缓存命中（5/5）
 node scripts/redpacket-e2e.mjs # 红包并发+钱包扣款/入账（24/24）
+node scripts/redpacket-rules-e2e.mjs # 红包权限/成员快照/单聊规则（14/14）
 node scripts/wallet-e2e.mjs   # 钱包退款+对账+并发扣款（22/22，需要 Docker MySQL）
+node scripts/file-e2e.mjs     # 图片上传/读取/朋友圈图片（11/11）
 node scripts/moment-e2e.mjs   # 朋友圈可见性/点赞/评论/分页（20/20）
 
 # 5. 多实例 / 压测（开发验证用）
@@ -151,7 +155,7 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 
 停止：`bash scripts/stop-app.sh`、`bash scripts/dev-down.sh`（保留数据卷）。
 
-### 已实现接口（M0–M3.5）
+### 已实现接口（M0–M3.6）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -198,6 +202,8 @@ COUNT=400 CONCURRENCY=20 node scripts/load-ws.mjs  # 单机基线
 | POST | `/api/v1/redpackets` | 发红包（`clientRequestId` 幂等，扣发送者钱包） |
 | POST | `/api/v1/redpackets/{id}/claim` | 抢红包（Redis Lua 原子扣减） |
 | GET | `/api/v1/redpackets/{id}` | 红包详情、领取记录与退款金额 |
+| POST | `/api/v1/files/upload` | 鉴权上传图片（multipart，最大 5MB） |
+| GET | `/api/v1/files/content?key=` | 读取 moments/avatars 图片 |
 | WS | `/ws?token=<accessToken>` | 实时消息 + NOTIFY 通知推送 |
 | GET | `/actuator/health` | 健康检查 |
 
@@ -240,6 +246,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/auth/register \
 | M2.5 | ✅ WS 多实例路由、跨实例推送、限流、热缓存、指标、双实例验证 |
 | M3 | ✅ 朋友圈、红包（Lua + Outbox） |
 | M3.5 | ✅ 钱包、充值、退款、对账；Kafka、真实支付、ES 搜索待后续 |
+| M3.6 | ✅ 红包规则补强、发送时成员快照、定时任务锁、图片上传 |
 | M4 | 1v1 语音 / 视频（WebRTC + TURN） |
 | M5 | AI 助手（AgentScope Java + MCP + 知识库 + Skills） |
 | M6 | 高可用、压测、监控、CI/CD、上线演练 |

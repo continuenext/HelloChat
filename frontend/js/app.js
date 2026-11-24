@@ -186,6 +186,8 @@
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
+  let momentImageUrls = [];
+  let momentUploading = false;
   let callTimer = null;
   let callTimeout = null;
   let wsClient = null;
@@ -863,6 +865,9 @@
     state.moments = [];
     momentsLoaded = false;
     momentsCursor = null;
+    momentDraft = '';
+    momentImageUrls = [];
+    momentUploading = false;
     state.wallet = { balanceCents: 0, loaded: false };
     state.loggedIn = true;
     rebuildChats();
@@ -927,6 +932,9 @@
       notifications = [];
       momentsLoaded = false;
       momentsCursor = null;
+      momentDraft = '';
+      momentImageUrls = [];
+      momentUploading = false;
       state.loggedIn = false;
       state.chats = [];
       state.moments = [];
@@ -1373,6 +1381,12 @@
     const loadMore = momentsCursor
       ? '<div style="text-align:center;padding:12px"><button class="btn-soft" data-action="load-more-moments">加载更多</button></div>'
       : '';
+    const imagePreviews = momentImageUrls.length
+      ? '<div class="moment-upload-grid">' + momentImageUrls.map((url, index) =>
+          '<div class="moment-upload-item"><img src="' + esc(url) + '" alt="">' +
+          '<button type="button" data-action="remove-moment-image" data-index="' + index + '">×</button></div>'
+        ).join('') + '</div>'
+      : '';
     return '<div class="moments-view">' +
       '<header class="chat-head"><div class="who"><div class="who-text"><div class="who-name">朋友圈</div>' +
         '<div class="who-sub">好友动态 · 真实数据</div></div></div>' +
@@ -1383,12 +1397,15 @@
           '<div class="cover-sub">' + esc(state.me.signature || 'HelloChat 用户') + '</div></div></div>' +
         '<form class="publish-card" id="momentForm">' + avatarHtml(state.me, 'sm') +
           '<div class="publish-body"><textarea id="momentInput" placeholder="这一刻的想法…"></textarea>' +
+            imagePreviews +
             '<div class="publish-actions">' +
+              '<label class="btn-soft sm" for="momentImageInput">添加图片</label>' +
+              '<input id="momentImageInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple>' +
               '<select id="momentVisibility" style="border:1px solid var(--line);background:var(--panel-2);color:var(--text);border-radius:9px;padding:6px 8px;font-size:12px">' +
                 '<option value="FRIENDS">好友可见</option><option value="PUBLIC">公开</option><option value="PRIVATE">仅自己</option>' +
               '</select>' +
-              '<span class="publish-hint">支持文字 · 图片上传后续接入</span>' +
-              '<button class="btn-primary sm" type="submit">发布</button></div></div>' +
+              '<span class="publish-hint">' + (momentUploading ? '图片上传中…' : '最多 9 张 · 单张 5MB') + '</span>' +
+              '<button class="btn-primary sm" type="submit"' + (momentUploading ? ' disabled' : '') + '>发布</button></div></div>' +
         '</form>' +
         feed + loadMore +
       '</div></div></div>';
@@ -1751,17 +1768,25 @@
     const chat = activeChat();
     if (!chat) return;
     if (chat.server) {
+      const single = chat.type === 'friend';
+      const typeField = single
+        ? '<input type="hidden" name="type" value="NORMAL">' +
+          '<div class="field"><label>红包类型</label><input value="普通红包（单聊）" disabled></div>'
+        : '<div class="field"><label>红包类型</label><select name="type">' +
+          '<option value="LUCKY">拼手气红包</option><option value="NORMAL">普通红包</option></select></div>';
+      const countField = single
+        ? '<div class="field"><label>红包个数</label><input name="count" type="number" value="1" readonly></div>'
+        : '<div class="field"><label>红包个数</label><input name="count" type="number" min="1" max="100" step="1" value="5" required></div>';
       openModal(
         '<h3>发红包 · ' + esc(chat.name) + '</h3>' +
         '<form id="redPacketForm">' +
           '<div class="setting-row"><div class="setting-label">钱包余额</div>' +
             '<div style="display:flex;align-items:center;gap:10px"><span id="packetWalletBalance">' + esc(walletText()) + '</span>' +
             '<button type="button" class="btn-soft" data-action="recharge-wallet">充值</button></div></div>' +
-          '<div class="field"><label>红包类型</label><select name="type">' +
-            '<option value="LUCKY">拼手气红包</option><option value="NORMAL">普通红包</option></select></div>' +
+          typeField +
           '<div class="field-row">' +
             '<div class="field"><label>总金额（元）</label><input name="amount" type="number" min="0.01" step="0.01" value="8.88" required></div>' +
-            '<div class="field"><label>红包个数</label><input name="count" type="number" min="1" max="100" step="1" value="5" required></div>' +
+            countField +
           '</div>' +
           '<div class="field"><label>祝福语</label><input name="blessing" value="恭喜发财，大吉大利" maxlength="30"></div>' +
           '<div class="modal-actions"><button type="button" class="btn-soft" data-action="modal-close">取消</button>' +
@@ -1830,8 +1855,9 @@
   async function submitServerRedPacket(chat, form) {
     const data = new FormData(form);
     const amountYuan = Number(data.get('amount'));
-    const count = Math.floor(Number(data.get('count')));
-    const type = String(data.get('type') || 'LUCKY').trim().toUpperCase();
+    const single = chat.type === 'friend';
+    const count = single ? 1 : Math.floor(Number(data.get('count')));
+    const type = single ? 'NORMAL' : String(data.get('type') || 'LUCKY').trim().toUpperCase();
     const blessing = String(data.get('blessing') || '').trim() || '恭喜发财，大吉大利';
     const totalAmountCents = Math.round(amountYuan * 100);
     if (!(totalAmountCents >= 1) || !(count >= 1) || totalAmountCents < count) {
@@ -2371,20 +2397,71 @@
     render();
   }
 
-  /* ---------------- 朋友圈（本地演示） ---------------- */
+  /* ---------------- 朋友圈 ---------------- */
+  async function uploadMomentImages(input) {
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (!files.length) return;
+    const remaining = 9 - momentImageUrls.length;
+    if (remaining <= 0) {
+      toast('最多只能上传 9 张图片');
+      return;
+    }
+    momentUploading = true;
+    render();
+    try {
+      for (const file of files.slice(0, remaining)) {
+        if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+          toast('仅支持 JPG / PNG / WEBP / GIF');
+          continue;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          toast('单张图片不能超过 5MB');
+          continue;
+        }
+        const form = new FormData();
+        form.append('file', file);
+        form.append('purpose', 'MOMENT_IMAGE');
+        const uploaded = await window.HCApi.request('/files/upload', {
+          method: 'POST', body: form
+        });
+        momentImageUrls.push(new URL(uploaded.url, window.location.origin).href);
+        render();
+      }
+    } catch (e) {
+      handleLoadError(e);
+    } finally {
+      momentUploading = false;
+      render();
+    }
+  }
+
+  function removeMomentImage(index) {
+    if (index >= 0 && index < momentImageUrls.length) {
+      momentImageUrls.splice(index, 1);
+      render();
+    }
+  }
+
   async function publishMoment() {
     const text = momentDraft.trim();
-    if (!text) {
-      toast('写点什么再发布吧');
+    if (!text && !momentImageUrls.length) {
+      toast('写点什么或添加图片再发布吧');
+      return;
+    }
+    if (momentUploading) {
+      toast('图片还在上传，请稍候');
       return;
     }
     const visibilityElement = $('#momentVisibility');
     const visibility = visibilityElement ? visibilityElement.value : 'FRIENDS';
     try {
       await window.HCApi.request('/moments', {
-        method: 'POST', body: { content: text, visibility }
+        method: 'POST',
+        body: { content: text, visibility, images: momentImageUrls.slice() }
       });
       momentDraft = '';
+      momentImageUrls = [];
       await refreshMoments();
       render();
       toast('已发布到朋友圈');
@@ -2661,6 +2738,9 @@
       case 'load-more-moments':
         refreshMoments(true).catch((e) => handleLoadError(e));
         break;
+      case 'remove-moment-image':
+        removeMomentImage(Number(element.dataset.index));
+        break;
       case 'scroll-publish': {
         const input = $('#momentInput');
         if (input) {
@@ -2820,6 +2900,13 @@
     }
   }
 
+  function handleChange(event) {
+    const element = event.target;
+    if (element && element.id === 'momentImageInput') {
+      uploadMomentImages(element);
+    }
+  }
+
   function handleKeydown(event) {
     if (event.target && event.target.id === 'msgInput') {
       if (event.key === 'Enter' && !event.shiftKey) {
@@ -2837,6 +2924,7 @@
   document.addEventListener('click', handleClick);
   document.addEventListener('submit', handleSubmit);
   document.addEventListener('input', handleInput);
+  document.addEventListener('change', handleChange);
   document.addEventListener('keydown', handleKeydown);
 
   applyTheme();

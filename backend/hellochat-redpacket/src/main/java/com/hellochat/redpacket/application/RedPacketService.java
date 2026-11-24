@@ -7,6 +7,7 @@ import com.hellochat.common.exception.BizException;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.message.api.dto.MessageResponse;
 import com.hellochat.message.application.MessageService;
+import com.hellochat.message.domain.Conversation;
 import com.hellochat.outbox.application.OutboxService;
 import com.hellochat.redpacket.api.dto.ClaimResponse;
 import com.hellochat.redpacket.api.dto.CreateRedPacketRequest;
@@ -95,6 +96,21 @@ public class RedPacketService {
         if (!messageService.isMember(request.conversationId(), userId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "你不在该会话中");
         }
+        String conversationType = messageService.conversationType(request.conversationId());
+        if (Conversation.TYPE_SINGLE.equals(conversationType)) {
+            if (!RedPacket.TYPE_NORMAL.equals(type)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "单聊只能发送普通红包");
+            }
+            if (count != 1) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "单聊红包个数必须为 1");
+            }
+        } else {
+            long memberCount = messageService.memberCount(request.conversationId());
+            if (count > memberCount) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "红包个数不能超过会话成员数（当前 " + memberCount + " 人）");
+            }
+        }
         rateLimitService.check("rl:redpacket_create:" + userId, 10, Duration.ofMinutes(1));
 
         RedPacket existing = redPacketMapper.selectOne(new LambdaQueryWrapper<RedPacket>()
@@ -176,6 +192,12 @@ public class RedPacketService {
         }
         if (!messageService.isMember(packet.getConversationId(), userId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "你不在该会话中");
+        }
+        if (packet.getSenderId().equals(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "不能领取自己发送的红包");
+        }
+        if (!messageService.isMemberAt(packet.getConversationId(), userId, packet.getCreatedAt())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "红包发送后加入的成员不能领取");
         }
 
         RedPacketRecord existingRecord = findRecord(packetId, userId);

@@ -1,5 +1,6 @@
 package com.hellochat.redpacket.application;
 
+import com.hellochat.common.lock.DistributedJobLock;
 import com.hellochat.redpacket.domain.RedPacket;
 import com.hellochat.redpacket.infrastructure.mapper.RedPacketMapper;
 import com.hellochat.wallet.application.WalletService;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -26,15 +28,18 @@ public class RedPacketExpiryService {
     private final RedPacketMapper redPacketMapper;
     private final WalletService walletService;
     private final TransactionTemplate transactionTemplate;
+    private final DistributedJobLock jobLock;
     private final Counter expiredCounter;
 
     public RedPacketExpiryService(RedPacketMapper redPacketMapper,
                                   WalletService walletService,
                                   PlatformTransactionManager transactionManager,
+                                  DistributedJobLock jobLock,
                                   MeterRegistry meterRegistry) {
         this.redPacketMapper = redPacketMapper;
         this.walletService = walletService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.jobLock = jobLock;
         this.expiredCounter = Counter.builder("hellochat.redpacket.expired").register(meterRegistry);
     }
 
@@ -42,6 +47,11 @@ public class RedPacketExpiryService {
             fixedDelayString = "${app.redpacket.expire-scan-ms:60000}",
             initialDelayString = "${app.redpacket.expire-initial-delay-ms:20000}")
     public void scanExpired() {
+        // 多实例下只让一个实例扫描；DB 行锁仍是对账/退款的最终保护
+        jobLock.run("redpacket-expiry", Duration.ofMinutes(2), this::doScanExpired);
+    }
+
+    private void doScanExpired() {
         List<Long> ids = redPacketMapper.selectExpiredIds(LocalDateTime.now());
         for (Long id : ids) {
             try {

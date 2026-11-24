@@ -90,14 +90,19 @@
     const retry = options.retry !== false;
     const headers = Object.assign({}, options.headers || {});
     if (auth) headers.Authorization = 'Bearer ' + await ensureToken();
-    if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+    if (options.body !== undefined && !isFormData) {
+      headers['Content-Type'] = 'application/json';
+    }
 
     let result;
     try {
       result = await rawRequest(path, {
         method,
         headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body)
+        body: options.body === undefined
+          ? undefined
+          : (isFormData ? options.body : JSON.stringify(options.body))
       });
     } catch (e) {
       const err = new Error('网络异常，请检查连接');

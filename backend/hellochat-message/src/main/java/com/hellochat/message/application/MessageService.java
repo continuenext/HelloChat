@@ -223,6 +223,30 @@ public class MessageService {
                 .eq(ConversationMember::getUserId, userId)) > 0;
     }
 
+    public String conversationType(Long conversationId) {
+        return requireConversation(conversationId).getType();
+    }
+
+    public long memberCount(Long conversationId) {
+        Long count = memberMapper.selectCount(new LambdaQueryWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId));
+        return count == null ? 0 : count;
+    }
+
+    /**
+     * 判断用户是否在指定时间点之前已经是会话成员，用于红包“发送时成员快照”语义。
+     */
+    public boolean isMemberAt(Long conversationId, Long userId, LocalDateTime at) {
+        ConversationMember member = memberMapper.selectOne(
+                new LambdaQueryWrapper<ConversationMember>()
+                        .eq(ConversationMember::getConversationId, conversationId)
+                        .eq(ConversationMember::getUserId, userId));
+        if (member == null) {
+            return false;
+        }
+        return at == null || member.getCreatedAt() == null || !member.getCreatedAt().isAfter(at);
+    }
+
     public Message getMessage(Long conversationId, Long messageId) {
         Message message = messageMapper.selectById(messageId);
         if (message == null || !message.getConversationId().equals(conversationId)) {

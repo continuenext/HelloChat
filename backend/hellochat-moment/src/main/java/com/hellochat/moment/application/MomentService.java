@@ -61,11 +61,23 @@ public class MomentService {
     @Transactional
     public MomentResponse create(Long userId, CreateMomentRequest request) {
         String content = request.content() == null ? "" : request.content().trim();
-        if (content.isEmpty()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "内容不能为空");
+        List<String> images = request.images() == null ? List.of() : request.images().stream()
+                .filter(image -> image != null && !image.isBlank())
+                .map(String::trim)
+                .toList();
+        if (content.isEmpty() && images.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "内容和图片不能同时为空");
+        }
+        if (images.size() > 9) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "最多上传 9 张图片");
+        }
+        for (String image : images) {
+            if (image.length() > 512
+                    || (!image.startsWith("http://") && !image.startsWith("https://"))) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "图片地址不合法");
+            }
         }
         String visibility = normalizeVisibility(request.visibility());
-        List<String> images = request.images() == null ? List.of() : request.images();
         rateLimitService.check("rl:moment_create:" + userId, 60, Duration.ofHours(1));
         LocalDateTime now = LocalDateTime.now();
 
