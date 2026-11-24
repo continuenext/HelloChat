@@ -223,15 +223,28 @@ html[data-theme="dark"] .login-card {
   transition: .15s;
 }
 .rail-btn:hover .rail-tip { opacity: 1; transform: none; }
+.rail-top {
+  display: flex; align-items: center; justify-content: center;
+  gap: 2px; flex: none; width: 100%;
+}
+.rail-top .rail-avatar { width: 34px; height: 34px; font-size: 17px; }
+.rail-top .rail-bell {
+  width: 30px; height: 34px; border-radius: 10px;
+  border: 0; background: rgba(255, 255, 255, .08);
+  flex: none;
+}
+.rail-top .rail-bell svg { width: 18px; height: 18px; }
+.rail-top .rail-dot { top: -2px; right: -2px; }
 .rail-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 12px; align-items: center; }
 .rail-avatar {
   width: 40px; height: 40px; border-radius: 50%; cursor: pointer;
   border: 2px solid rgba(255, 255, 255, .16);
   background: linear-gradient(135deg, #8ec5ff, #c3b5ff);
   font-size: 20px; display: grid; place-items: center;
-  transition: transform .15s;
+  transition: transform .15s, box-shadow .15s;
 }
 .rail-avatar:hover { transform: scale(1.06); }
+.rail-avatar.active { box-shadow: 0 0 0 2px rgba(79, 124, 255, .9); }
 
 /* 会话列表 */
 .list-panel {
@@ -1086,6 +1099,27 @@ html[data-theme="dark"] .login-card {
     box-shadow: 0 -8px 30px rgba(10, 16, 30, .25);
   }
   .rail-logo, .rail-bottom { display: none !important; }
+  .rail-top {
+    position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 12px;
+    z-index: 80; width: auto; height: auto;
+    justify-content: flex-start; gap: 6px;
+    padding: 4px 7px 4px 4px; border-radius: 20px;
+    background: rgba(20, 26, 43, .86);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: 0 8px 26px rgba(10, 16, 30, .22);
+    backdrop-filter: blur(12px);
+  }
+  .rail-top .rail-avatar { width: 40px; height: 40px; font-size: 20px; }
+  .rail-top .rail-bell {
+    width: 38px; height: 38px; border-radius: 12px; padding: 0;
+    background: rgba(255, 255, 255, .08);
+  }
+  .rail-top .rail-bell::after { content: none; display: none; }
+  .rail-top .rail-bell svg { width: 21px; height: 21px; }
+  .rail-top .rail-dot { top: -1px; right: -1px; }
+  .app.mobile-content-open .rail-top,
+  .app.mode-moments .rail-top,
+  .app.mode-settings .rail-top { display: none; }
   .rail-nav {
     flex: 1; flex-direction: row; align-items: center; gap: 0;
     width: 100%;
@@ -1171,7 +1205,7 @@ html[data-theme="dark"] .login-card {
   .composer-box { padding: 7px 9px; }
   .send-btn { width: 34px; height: 34px; }
 
-  .list-head { padding: calc(16px + env(safe-area-inset-top)) 14px 10px; }
+  .list-head { padding: calc(64px + env(safe-area-inset-top)) 14px 10px; }
   .list-head h2 { font-size: 19px; }
   .list-head p { font-size: 11px; }
   .search-box { margin: 2px 12px 8px; }

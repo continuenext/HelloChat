@@ -79,7 +79,15 @@
 <!-- ===== 主应用 ===== -->
 <div class="app hidden" id="app">
   <aside class="rail">
-    <div class="rail-logo" title="HelloChat">H</div>
+    <div class="rail-top">
+      <button class="rail-avatar" data-action="nav" data-view="settings" id="railAvatar"
+              title="个人资料" aria-label="个人资料">🐳</button>
+      <button class="rail-btn rail-bell" data-action="open-notifications"
+              title="通知" aria-label="通知">
+        <svg><use href="#i-bell"/></svg>
+        <span class="rail-dot count hidden" id="notifyDot">0</span>
+      </button>
+    </div>
     <nav class="rail-nav">
       <button class="rail-btn active" data-action="nav" data-view="chats" data-mobile-label="消息" title="消息">
         <svg><use href="#i-chat"/></svg>
@@ -100,21 +108,11 @@
         <span class="rail-dot count hidden" id="aiDot">0</span>
         <span class="rail-tip">AI 助手</span>
       </button>
-      <button class="rail-btn" data-action="open-notifications" data-mobile-label="通知" title="通知">
-        <svg><use href="#i-bell"/></svg>
-        <span class="rail-dot count hidden" id="notifyDot">0</span>
-        <span class="rail-tip">通知</span>
-      </button>
-      <button class="rail-btn" data-action="nav" data-view="settings" data-mobile-label="我的" title="设置">
-        <svg><use href="#i-settings"/></svg>
-        <span class="rail-tip">设置</span>
-      </button>
     </nav>
     <div class="rail-bottom">
       <button class="rail-btn" data-action="theme" title="切换主题">
         <svg><use href="#i-moon"/></svg>
       </button>
-      <button class="rail-avatar" data-action="nav" data-view="settings" id="railAvatar" title="个人资料">🐳</button>
     </div>
   </aside>
 

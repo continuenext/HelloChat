@@ -1343,7 +1343,11 @@
     $$('.rail-btn[data-view]').forEach((button) => {
       button.classList.toggle('active', button.dataset.view === active);
     });
-    $('#railAvatar').textContent = state.me.emoji;
+    const avatar = $('#railAvatar');
+    if (avatar) {
+      avatar.textContent = state.me.emoji;
+      avatar.classList.toggle('active', view === 'settings');
+    }
     const themeButton = $('.rail-bottom [data-action="theme"]');
     if (themeButton) {
       themeButton.innerHTML = '<svg><use href="#' + (state.theme === 'dark' ? 'i-sun' : 'i-moon') + '"/></svg>';
