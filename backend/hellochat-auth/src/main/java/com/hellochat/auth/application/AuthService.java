@@ -88,7 +88,9 @@ public class AuthService {
         if (session == null || !session.userId().equals(parsed.userId())) {
             throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "登录设备已下线，请重新登录");
         }
-        deviceSessionRegistry.touch(parsed.sessionId(), null);
+        if (!deviceSessionRegistry.touch(parsed.sessionId(), null)) {
+            throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "登录已超过最长有效期，请重新登录");
+        }
         User user = userService.findById(parsed.userId());
         return issueTokens(user, parsed.sessionId());
     }

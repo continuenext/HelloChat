@@ -10,9 +10,12 @@ import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.security.UserPrincipal;
+import com.hellochat.auth.security.JwtAuthenticationFilter;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -73,12 +76,20 @@ public class AuthController {
     @PostMapping("/logout")
     public ApiResponse<Void> logout(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @Valid @RequestBody(required = false) RefreshTokenRequest request) {
+            @Valid @RequestBody(required = false) RefreshTokenRequest request,
+            HttpServletResponse response) {
         if (authorization != null && authorization.startsWith(BEARER_PREFIX)) {
             authService.logout(
                     authorization.substring(BEARER_PREFIX.length()).trim(),
                     request == null ? null : request.refreshToken());
         }
+        ResponseCookie expired = ResponseCookie.from(JwtAuthenticationFilter.MEDIA_COOKIE, "")
+                .httpOnly(true)
+                .path("/api/v1/files/content")
+                .sameSite("Lax")
+                .maxAge(0)
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, expired.toString());
         return ApiResponse.ok();
     }
 

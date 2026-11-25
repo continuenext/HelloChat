@@ -42,6 +42,19 @@ class JwtServiceTest {
     }
 
     @Test
+    void mediaTokenHasItsOwnType() {
+        JwtService service = newService();
+        TokenPair pair = service.issue(1001L, "alice", "sid-test");
+        String media = service.issueMedia(1001L, "alice", "sid-test");
+
+        ParsedToken parsed = service.parseMedia(media);
+        assertEquals(JwtService.TYPE_MEDIA, parsed.type());
+        assertEquals("sid-test", parsed.sessionId());
+        assertThrows(BizException.class, () -> service.parseAccess(media));
+        assertThrows(BizException.class, () -> service.parseMedia(pair.accessToken()));
+    }
+
+    @Test
     void rejectsTamperedToken() {
         JwtService service = newService();
         TokenPair pair = service.issue(1001L, "alice", "sid-test");

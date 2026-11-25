@@ -221,10 +221,32 @@ try {
   const bConvAfter = await api('GET', '/conversations', B.token);
   check('B 的会话列表不受影响',
     (bConvAfter.json?.data || []).some((c) => String(c.conversationId) === String(conversationId)));
-  await send(B.token, conversationId, 'revive', '会话已恢复');
+  const revive = await send(B.token, conversationId, 'revive', '会话已恢复');
   const aConvRevived = await api('GET', '/conversations', A.token);
-  check('新消息到达后会话重新出现',
-    (aConvRevived.json?.data || []).some((c) => String(c.conversationId) === String(conversationId)));
+  const revivedEntry = (aConvRevived.json?.data || [])
+    .find((c) => String(c.conversationId) === String(conversationId));
+  check('新消息到达后会话重新出现', Boolean(revivedEntry));
+  check('删除前会话预览包含新消息',
+    String(revivedEntry?.lastMessage?.id) === String(revive.json?.data?.id),
+    JSON.stringify(revivedEntry?.lastMessage));
+  const unreadBeforeDelete = Number(revivedEntry?.unreadCount || 0);
+  await api('POST', '/conversations/' + conversationId + '/messages/delete',
+    A.token, { messageIds: [revive.json.data.id] });
+  const aConvAfterUserDelete = await api('GET', '/conversations', A.token);
+  const afterUserDelete = (aConvAfterUserDelete.json?.data || [])
+    .find((c) => String(c.conversationId) === String(conversationId));
+  check('删除最后一条消息后会话预览不再显示它',
+    String(afterUserDelete?.lastMessage?.id) !== String(revive.json?.data?.id),
+    JSON.stringify(afterUserDelete?.lastMessage));
+  check('删除未读消息后未读数同步减少',
+    Number(afterUserDelete?.unreadCount || 0) === Math.max(0, unreadBeforeDelete - 1),
+    JSON.stringify({ before: unreadBeforeDelete, after: afterUserDelete?.unreadCount }));
+  const bConvStillSees = await api('GET', '/conversations', B.token);
+  const bEntry = (bConvStillSees.json?.data || [])
+    .find((c) => String(c.conversationId) === String(conversationId));
+  check('对方会话预览不受影响',
+    String(bEntry?.lastMessage?.id) === String(revive.json?.data?.id),
+    JSON.stringify(bEntry?.lastMessage));
 
   console.log('== 群聊补全 ==');
   const group = await api('POST', '/groups', A.token,

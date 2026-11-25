@@ -282,9 +282,13 @@ public class ConversationService {
     }
 
     private ConversationResponse toResponse(Conversation conversation, ConversationMember member) {
+        // 当前账号删除过的消息不能再次出现在会话预览和未读数里
+        String visibleToUser = "NOT EXISTS (SELECT 1 FROM hc_message_user_delete d "
+                + "WHERE d.message_id = hc_message.id AND d.user_id = {0})";
         Message lastMessage = messageMapper.selectOne(
                 new LambdaQueryWrapper<Message>()
                         .eq(Message::getConversationId, conversation.getId())
+                        .apply(visibleToUser, member.getUserId())
                         .orderByDesc(Message::getSeq)
                         .last("LIMIT 1"));
 
@@ -293,7 +297,8 @@ public class ConversationService {
                 new LambdaQueryWrapper<Message>()
                         .eq(Message::getConversationId, conversation.getId())
                         .gt(Message::getSeq, lastReadSeq)
-                        .ne(Message::getSenderId, member.getUserId()));
+                        .ne(Message::getSenderId, member.getUserId())
+                        .apply(visibleToUser, member.getUserId()));
 
         UserSummary peer = null;
         String name = conversation.getName();

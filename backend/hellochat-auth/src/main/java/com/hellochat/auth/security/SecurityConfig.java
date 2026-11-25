@@ -63,7 +63,6 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers(
                                 "/api/v1/auth/**",
-                                "/api/v1/files/content",
                                 "/actuator/health",
                                 "/actuator/info",
                                 "/actuator/prometheus",

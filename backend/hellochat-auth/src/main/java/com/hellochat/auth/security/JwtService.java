@@ -20,6 +20,11 @@ public class JwtService {
 
     public static final String TYPE_ACCESS = "access";
     public static final String TYPE_REFRESH = "refresh";
+    /**
+     * 仅用于 &lt;img&gt; / &lt;a&gt; 等无法携带 Authorization 头的同源文件请求。
+     * 不能当 access token 使用，离开文件内容接口没有权限意义。
+     */
+    public static final String TYPE_MEDIA = "media";
 
     private final JwtProperties properties;
     private final SecretKey key;
@@ -67,6 +72,24 @@ public class JwtService {
             throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "刷新令牌类型错误");
         }
         return parsed;
+    }
+
+    public String issueMedia(Long userId, String username, String sessionId) {
+        Instant now = Instant.now();
+        Instant expiresAt = now.plusSeconds(properties.getRefreshTtlSeconds());
+        return buildToken(userId, username, TYPE_MEDIA, newJti(), now, expiresAt, sessionId);
+    }
+
+    public ParsedToken parseMedia(String token) {
+        ParsedToken parsed = parse(token);
+        if (!TYPE_MEDIA.equals(parsed.type())) {
+            throw new BizException(ErrorCode.TOKEN_INVALID, "媒体令牌类型错误");
+        }
+        return parsed;
+    }
+
+    public long mediaTtlSeconds() {
+        return Math.max(60, properties.getRefreshTtlSeconds());
     }
 
     private ParsedToken parse(String token) {

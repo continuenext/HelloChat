@@ -3,9 +3,11 @@ package com.hellochat.file.api;
 import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
+import com.hellochat.common.file.ChatFileAccessChecker;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.file.api.dto.FileUploadResponse;
 import com.hellochat.file.application.FileService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -27,9 +29,12 @@ import java.time.Duration;
 public class FileController {
 
     private final FileService fileService;
+    private final ObjectProvider<ChatFileAccessChecker> chatFileAccessChecker;
 
-    public FileController(FileService fileService) {
+    public FileController(FileService fileService,
+                          ObjectProvider<ChatFileAccessChecker> chatFileAccessChecker) {
         this.fileService = fileService;
+        this.chatFileAccessChecker = chatFileAccessChecker;
     }
 
     @PostMapping("/upload")
@@ -43,15 +48,26 @@ public class FileController {
     }
 
     /**
-     * 图片内容只允许访问 moments/ 与 avatars/ 前缀；MinIO 本身不暴露公网。
+     * 文件内容要求登录；聊天图片/文件还必须能证明当前用户是相关会话成员。
+     * 浏览器 &lt;img&gt; / &lt;a&gt; 使用 HttpOnly 媒体 Cookie，API 客户端使用 Bearer Token。
      */
     @GetMapping("/content")
-    public ResponseEntity<byte[]> content(@RequestParam("key") String key) {
+    public ResponseEntity<byte[]> content(@AuthenticationPrincipal UserPrincipal principal,
+                                          @RequestParam("key") String key) {
+        if (principal == null) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        if (isChatKey(key)) {
+            ChatFileAccessChecker checker = chatFileAccessChecker.getIfAvailable();
+            if (checker == null || !checker.canAccess(principal.id(), key)) {
+                throw new BizException(ErrorCode.FORBIDDEN, "无权访问该文件");
+            }
+        }
         FileService.FileContent content = fileService.content(key);
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(content.contentType()))
                 .contentLength(content.sizeBytes())
-                .cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePublic())
+                .cacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePrivate())
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", "sandbox");
         if (content.attachment()) {
@@ -60,5 +76,9 @@ public class FileController {
                     .build().toString());
         }
         return builder.body(content.data());
+    }
+
+    private boolean isChatKey(String key) {
+        return key != null && (key.startsWith("chat/images/") || key.startsWith("chat/files/"));
     }
 }

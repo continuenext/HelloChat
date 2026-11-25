@@ -22,11 +22,13 @@ import com.hellochat.message.api.dto.SyncResponse;
 import com.hellochat.message.domain.Conversation;
 import com.hellochat.message.domain.ConversationMember;
 import com.hellochat.message.domain.Message;
+import com.hellochat.message.domain.MessageAttachment;
 import com.hellochat.message.domain.MessageFavorite;
 import com.hellochat.message.domain.MessageUserDelete;
 import com.hellochat.message.infrastructure.cache.HotMessageCache;
 import com.hellochat.message.infrastructure.mapper.ConversationMapper;
 import com.hellochat.message.infrastructure.mapper.ConversationMemberMapper;
+import com.hellochat.message.infrastructure.mapper.MessageAttachmentMapper;
 import com.hellochat.message.infrastructure.mapper.MessageFavoriteMapper;
 import com.hellochat.message.infrastructure.mapper.MessageMapper;
 import com.hellochat.message.infrastructure.mapper.MessageUserDeleteMapper;
@@ -56,6 +58,7 @@ import java.util.Set;
 public class MessageService {
 
     private final MessageMapper messageMapper;
+    private final MessageAttachmentMapper attachmentMapper;
     private final MessageUserDeleteMapper userDeleteMapper;
     private final MessageFavoriteMapper favoriteMapper;
     private final ConversationMapper conversationMapper;
@@ -72,6 +75,7 @@ public class MessageService {
     private final int recallWindowSeconds;
 
     public MessageService(MessageMapper messageMapper,
+                          MessageAttachmentMapper attachmentMapper,
                           MessageUserDeleteMapper userDeleteMapper,
                           MessageFavoriteMapper favoriteMapper,
                           ConversationMapper conversationMapper,
@@ -87,6 +91,7 @@ public class MessageService {
                           @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond,
                           @Value("${app.message.recall-window-seconds:120}") int recallWindowSeconds) {
         this.messageMapper = messageMapper;
+        this.attachmentMapper = attachmentMapper;
         this.userDeleteMapper = userDeleteMapper;
         this.favoriteMapper = favoriteMapper;
         this.conversationMapper = conversationMapper;
@@ -163,6 +168,36 @@ public class MessageService {
     }
 
     /**
+     * 为图片/文件消息建立 objectKey → 会话索引，下载时据此校验成员身份。
+     */
+    private void recordAttachment(Message message) {
+        if (!Message.TYPE_IMAGE.equals(message.getType())
+                && !Message.TYPE_FILE.equals(message.getType())) {
+            return;
+        }
+        String prefix = Message.TYPE_IMAGE.equals(message.getType()) ? "chat/images/" : "chat/files/";
+        String objectKey;
+        try {
+            objectKey = objectMapper.readTree(message.getContent()).path("objectKey").asText("");
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "附件消息格式错误");
+        }
+        if (!objectKey.startsWith(prefix)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "附件地址不合法");
+        }
+        MessageAttachment attachment = new MessageAttachment();
+        attachment.setMessageId(message.getId());
+        attachment.setConversationId(message.getConversationId());
+        attachment.setObjectKey(objectKey);
+        attachment.setCreatedAt(LocalDateTime.now());
+        try {
+            attachmentMapper.insert(attachment);
+        } catch (DuplicateKeyException ignored) {
+            // 同一消息重试时保持幂等
+        }
+    }
+
+    /**
      * 红包消息由服务端内部创建，客户端不能伪造 REDPACKET 类型。
      */
     @Transactional
@@ -228,6 +263,7 @@ public class MessageService {
             }
             throw new BizException(ErrorCode.CONFLICT, "消息重复发送");
         }
+        recordAttachment(message);
 
         // 新消息到达后恢复此前被用户删除/隐藏的会话
         memberMapper.update(null, new LambdaUpdateWrapper<ConversationMember>()

@@ -53,14 +53,33 @@ try {
   check('返回对象 key', String(uploaded.json?.data?.objectKey || '').startsWith('moments/'));
   check('返回内容 URL', String(fileUrl || '').startsWith('/api/v1/files/content?key='));
 
-  const content = await fetch(BASE + fileUrl);
+  const anonymous = await fetch(BASE + fileUrl);
+  check('未登录不能读取文件', anonymous.status === 401, String(anonymous.status));
+
+  const content = await fetch(BASE + fileUrl,
+    { headers: { Authorization: 'Bearer ' + token } });
   const returned = Buffer.from(await content.arrayBuffer());
-  check('图片内容可公开读取', content.status === 200, String(content.status));
+  check('登录后可读取图片', content.status === 200, String(content.status));
   check('Content-Type 正确', content.headers.get('content-type') === 'image/png',
     content.headers.get('content-type'));
   check('图片字节一致', returned.equals(png));
   check('内容接口限制图片前缀',
-    (await fetch(BASE + '/api/v1/files/content?key=' + encodeURIComponent('moments/../secret'))).status === 404);
+    (await fetch(BASE + '/api/v1/files/content?key=' + encodeURIComponent('moments/../secret'),
+      { headers: { Authorization: 'Bearer ' + token } })).status === 404);
+
+  const meResponse = await fetch(BASE + '/api/v1/users/me',
+    { headers: { Authorization: 'Bearer ' + token } });
+  const setCookie = meResponse.headers.getSetCookie
+    ? meResponse.headers.getSetCookie().join('; ')
+    : String(meResponse.headers.get('set-cookie') || '');
+  check('鉴权请求下发媒体 Cookie', /hc_media=/.test(setCookie), setCookie);
+  check('媒体 Cookie 带 HttpOnly/SameSite/Path',
+    /HttpOnly/i.test(setCookie) && /SameSite=Lax/i.test(setCookie)
+      && /Path=\/api\/v1\/files\/content/.test(setCookie), setCookie);
+  const cookiePair = setCookie.split(';')[0];
+  const cookieContent = await fetch(BASE + fileUrl, { headers: { Cookie: cookiePair } });
+  check('媒体 Cookie 可直接读取图片', cookieContent.status === 200,
+    String(cookieContent.status));
 
   const html = await upload(token, Buffer.from('<script>alert(1)</script>'), 'text/html', 'x.html');
   check('拒绝非图片类型', html.status === 400 && String(html.json?.message || '').includes('图片'),

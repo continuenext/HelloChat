@@ -49,6 +49,7 @@ async function upload(token, bytes, type, name, purpose) {
 const suffix = Date.now();
 const A = await register('chatfile_a_' + suffix);
 const B = await register('chatfile_b_' + suffix);
+const C = await register('chatfile_c_' + suffix);
 await befriend(A, B);
 const conversation = await api('POST', '/conversations/single', A.token, { peerUserId: B.id });
 const cid = conversation.json.data.conversationId;
@@ -84,13 +85,36 @@ try {
   const types = (history.json.data.messages || []).map((m) => m.type);
   check('接收方历史包含 IMAGE/FILE', types.includes('IMAGE') && types.includes('FILE'), JSON.stringify(types));
 
-  const download = await fetch(BASE + file.json.data.url);
+  const anonymousDownload = await fetch(BASE + file.json.data.url);
+  check('未登录不能下载聊天文件', anonymousDownload.status === 401,
+    String(anonymousDownload.status));
+
+  const download = await fetch(BASE + file.json.data.url,
+    { headers: { Authorization: 'Bearer ' + B.token } });
   const downloaded = Buffer.from(await download.arrayBuffer());
-  check('聊天文件可下载', download.status === 200 && downloaded.equals(fileText));
+  check('会话成员可下载聊天文件', download.status === 200 && downloaded.equals(fileText),
+    String(download.status));
   check('文件下载保留原始文件名',
     String(download.headers.get('content-disposition') || '').includes(encodeURIComponent('需求说明.txt')) ||
     String(download.headers.get('content-disposition') || '').includes('需求说明'),
     download.headers.get('content-disposition'));
+
+  const uploaderDownload = await fetch(BASE + file.json.data.url,
+    { headers: { Authorization: 'Bearer ' + A.token } });
+  check('上传者可下载自己的聊天文件', uploaderDownload.status === 200,
+    String(uploaderDownload.status));
+
+  const outsiderDownload = await fetch(BASE + file.json.data.url,
+    { headers: { Authorization: 'Bearer ' + C.token } });
+  const outsiderBody = await outsiderDownload.text().catch(() => '');
+  check('非会话成员不能下载聊天文件',
+    outsiderDownload.status === 403 && outsiderBody.includes('无权访问'),
+    'status=' + outsiderDownload.status + ', body=' + outsiderBody);
+
+  const imageOutsider = await fetch(BASE + image.json.data.url,
+    { headers: { Authorization: 'Bearer ' + C.token } });
+  check('非会话成员不能查看聊天图片', imageOutsider.status === 403,
+    String(imageOutsider.status));
 
   const spoof = await api('POST', '/conversations/' + cid + '/messages', B.token, {
     clientMsgId: 'spoof_' + suffix, contentType: 'IMAGE', content: imageContent
