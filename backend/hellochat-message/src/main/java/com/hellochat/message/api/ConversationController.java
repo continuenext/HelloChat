@@ -6,6 +6,8 @@ import com.hellochat.common.exception.BizException;
 import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.message.api.dto.ConversationResponse;
 import com.hellochat.message.api.dto.CreateSingleConversationRequest;
+import com.hellochat.message.api.dto.DeleteMessagesRequest;
+import com.hellochat.message.api.dto.FavoriteResponse;
 import com.hellochat.message.api.dto.ForwardMessageRequest;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MarkReadRequest;
@@ -16,6 +18,7 @@ import com.hellochat.message.application.ConversationService;
 import com.hellochat.message.application.MessageService;
 import jakarta.validation.Valid;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -37,6 +40,14 @@ public class ConversationController {
                                   MessageService messageService) {
         this.conversationService = conversationService;
         this.messageService = messageService;
+    }
+
+    @DeleteMapping("/{id}")
+    public ApiResponse<Void> deleteConversation(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId) {
+        conversationService.hideConversation(requireId(principal), conversationId);
+        return ApiResponse.ok();
     }
 
     @PostMapping("/single")
@@ -80,6 +91,24 @@ public class ConversationController {
             @Valid @RequestBody SendMessageRequest request) {
         return ApiResponse.ok(messageService.send(
                 requireId(principal), conversationId, request));
+    }
+
+    @PostMapping("/{id}/messages/delete")
+    public ApiResponse<List<Long>> deleteMessages(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId,
+            @Valid @RequestBody DeleteMessagesRequest request) {
+        return ApiResponse.ok(messageService.deleteMessages(
+                requireId(principal), conversationId, request.messageIds()));
+    }
+
+    @PostMapping("/{id}/messages/{messageId}/favorite")
+    public ApiResponse<FavoriteResponse> favoriteMessage(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long conversationId,
+            @PathVariable("messageId") Long messageId) {
+        return ApiResponse.ok(messageService.favorite(
+                requireId(principal), conversationId, messageId));
     }
 
     @PostMapping("/{id}/messages/{messageId}/recall")

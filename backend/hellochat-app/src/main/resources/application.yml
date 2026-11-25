@@ -108,6 +108,13 @@ app:
     enabled: ${MODERATION_ENABLED:true}
     # 逗号分隔；生产建议改为专业内容安全服务
     banned-words: ${MODERATION_BANNED_WORDS:赌博,诈骗,毒品,色情,暴力,恐怖,代开发票}
+    image:
+      enabled: ${IMAGE_MODERATION_ENABLED:true}
+      fail-closed: ${IMAGE_MODERATION_FAIL_CLOSED:false}
+      api-key: ${IMAGE_MODERATION_API_KEY:${AI_EMBEDDING_API_KEY:}}
+      base-url: ${IMAGE_MODERATION_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      model: ${IMAGE_MODERATION_MODEL:qwen3-vl-plus}
+      timeout-seconds: ${IMAGE_MODERATION_TIMEOUT_SECONDS:30}
   moment:
     feed-cache-seconds: ${MOMENT_FEED_CACHE_SECONDS:15}
   ai:

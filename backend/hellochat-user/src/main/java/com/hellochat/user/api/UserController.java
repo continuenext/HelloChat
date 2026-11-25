@@ -5,6 +5,7 @@ import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.common.security.UserPrincipal;
+import com.hellochat.user.api.dto.UpdatePresenceRequest;
 import com.hellochat.user.api.dto.UpdateProfileRequest;
 import com.hellochat.user.api.dto.UserProfileResponse;
 import com.hellochat.user.application.UserService;
@@ -56,6 +57,14 @@ public class UserController {
             @Valid @RequestBody UpdateProfileRequest request) {
         return ApiResponse.ok(UserProfileResponse.from(
                 userService.updateProfile(requireId(principal), request)));
+    }
+
+    @PatchMapping("/me/presence")
+    public ApiResponse<UserProfileResponse> updatePresence(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody UpdatePresenceRequest request) {
+        return ApiResponse.ok(UserProfileResponse.from(
+                userService.updatePresenceMode(requireId(principal), request.mode())));
     }
 
     private Long requireId(UserPrincipal principal) {

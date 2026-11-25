@@ -12,12 +12,14 @@ public class Moment {
     public static final String VISIBILITY_PUBLIC = "PUBLIC";
     public static final String VISIBILITY_FRIENDS = "FRIENDS";
     public static final String VISIBILITY_PRIVATE = "PRIVATE";
+    public static final String VISIBILITY_PARTIAL = "PARTIAL";
 
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long userId;
     private String content;
     private String images;
+    private String visibleUserIds;
     private String visibility;
     private Integer deleted;
     private LocalDateTime createdAt;
@@ -53,6 +55,14 @@ public class Moment {
 
     public void setImages(String images) {
         this.images = images;
+    }
+
+    public String getVisibleUserIds() {
+        return visibleUserIds;
+    }
+
+    public void setVisibleUserIds(String visibleUserIds) {
+        this.visibleUserIds = visibleUserIds;
     }
 
     public String getVisibility() {

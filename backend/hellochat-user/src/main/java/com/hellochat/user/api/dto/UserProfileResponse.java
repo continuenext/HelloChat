@@ -9,7 +9,8 @@ public record UserProfileResponse(
         String avatarUrl,
         String signature,
         Integer status,
-        String role
+        String role,
+        String presenceMode
 ) {
     public static UserProfileResponse from(User user) {
         return new UserProfileResponse(
@@ -19,7 +20,8 @@ public record UserProfileResponse(
                 user.getAvatarUrl(),
                 user.getSignature(),
                 user.getStatus(),
-                user.getPlatformRole() == null ? "USER" : user.getPlatformRole()
+                user.getPlatformRole() == null ? "USER" : user.getPlatformRole(),
+                user.getPresenceMode() == null ? "ONLINE" : user.getPresenceMode()
         );
     }
 }

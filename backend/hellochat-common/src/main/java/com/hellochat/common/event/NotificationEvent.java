@@ -23,6 +23,8 @@ public record NotificationEvent(
     public static final String GROUP_MEMBER_MUTED = "GROUP_MEMBER_MUTED";
     public static final String GROUP_MEMBER_UNMUTED = "GROUP_MEMBER_UNMUTED";
     public static final String GROUP_MUTE_ALL = "GROUP_MUTE_ALL";
+    public static final String GROUP_DISSOLVED = "GROUP_DISSOLVED";
+    public static final String GROUP_OWNER_TRANSFERRED = "GROUP_OWNER_TRANSFERRED";
     public static final String MOMENT_PUBLISHED = "MOMENT_PUBLISHED";
     public static final String MOMENT_LIKE = "MOMENT_LIKE";
     public static final String MOMENT_COMMENT = "MOMENT_COMMENT";

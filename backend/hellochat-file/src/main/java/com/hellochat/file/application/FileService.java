@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
@@ -78,6 +79,7 @@ public class FileService {
 
     private final MinioClient minioClient;
     private final RateLimitService rateLimitService;
+    private final ImageModerationService imageModerationService;
     private final String bucket;
     private final long maxImageBytes;
     private final long maxFileBytes;
@@ -85,11 +87,13 @@ public class FileService {
 
     public FileService(MinioClient minioClient,
                        RateLimitService rateLimitService,
+                       ImageModerationService imageModerationService,
                        @Value("${app.minio.bucket:hellochat-files}") String bucket,
                        @Value("${app.minio.max-image-bytes:5242880}") long maxImageBytes,
                        @Value("${app.minio.max-file-bytes:20971520}") long maxFileBytes) {
         this.minioClient = minioClient;
         this.rateLimitService = rateLimitService;
+        this.imageModerationService = imageModerationService;
         this.bucket = bucket;
         this.maxImageBytes = maxImageBytes;
         this.maxFileBytes = maxFileBytes;
@@ -125,9 +129,20 @@ public class FileService {
         }
         rateLimitService.check("rl:file_upload:" + userId, 60, Duration.ofHours(1));
 
+        byte[] moderatedBytes = null;
+        if ("MOMENT_IMAGE".equalsIgnoreCase(purpose)) {
+            try {
+                moderatedBytes = file.getBytes();
+            } catch (Exception ex) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "读取上传图片失败");
+            }
+            imageModerationService.check(moderatedBytes, contentType);
+        }
+
         String objectKey = spec.prefix() + "/" + userId + "/" + LocalDate.now().format(DAY)
                 + "/" + UUID.randomUUID().toString().replace("-", "") + "." + extension;
-        try (InputStream inputStream = file.getInputStream()) {
+        try (InputStream inputStream = moderatedBytes == null
+                ? file.getInputStream() : new ByteArrayInputStream(moderatedBytes)) {
             ensureBucket();
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucket)

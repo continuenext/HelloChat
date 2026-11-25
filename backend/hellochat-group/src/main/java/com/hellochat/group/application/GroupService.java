@@ -60,7 +60,7 @@ public class GroupService {
 
     public static final String JOIN_FREE = "FREE";
     public static final String JOIN_APPROVAL = "APPROVAL";
-    private static final int MAX_MEMBERS = 100;
+    private static final int MAX_MEMBERS_LIMIT = 500;
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -75,6 +75,7 @@ public class GroupService {
     private final RateLimitService rateLimitService;
     private final ContentModerationService moderationService;
     private final String inviteBaseUrl;
+    private final int defaultMaxMembers;
 
     public GroupService(GroupMapper groupMapper,
                         GroupMemberMapper groupMemberMapper,
@@ -86,7 +87,8 @@ public class GroupService {
                         ApplicationEventPublisher eventPublisher,
                         RateLimitService rateLimitService,
                         ContentModerationService moderationService,
-                        @Value("${app.group.invite-base-url:http://117.72.45.170/hellochat/}") String inviteBaseUrl) {
+                        @Value("${app.group.invite-base-url:http://117.72.45.170/hellochat/}") String inviteBaseUrl,
+                        @Value("${app.group.default-max-members:100}") int defaultMaxMembers) {
         this.groupMapper = groupMapper;
         this.groupMemberMapper = groupMemberMapper;
         this.joinRequestMapper = joinRequestMapper;
@@ -98,6 +100,7 @@ public class GroupService {
         this.rateLimitService = rateLimitService;
         this.moderationService = moderationService;
         this.inviteBaseUrl = inviteBaseUrl;
+        this.defaultMaxMembers = Math.max(2, Math.min(MAX_MEMBERS_LIMIT, defaultMaxMembers));
     }
 
     @Transactional
@@ -115,8 +118,8 @@ public class GroupService {
         if (invited.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "至少邀请一位成员");
         }
-        if (invited.size() + 1 > MAX_MEMBERS) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "群成员不能超过 100 人");
+        if (invited.size() + 1 > defaultMaxMembers) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "群成员不能超过 " + defaultMaxMembers + " 人");
         }
         for (Long memberId : invited) {
             userService.findById(memberId);
@@ -134,6 +137,7 @@ public class GroupService {
         group.setNotice("暂无群公告");
         group.setJoinMode(normalizeJoinMode(request.joinMode()));
         group.setMuteAll(0);
+        group.setMaxMembers(defaultMaxMembers);
         group.setCreatedAt(LocalDateTime.now());
         group.setUpdatedAt(LocalDateTime.now());
         groupMapper.insert(group);
@@ -206,6 +210,30 @@ public class GroupService {
             conversationService.setMuteAll(group.getConversationId(), request.muteAll());
             notifyMembers(group, NotificationEvent.GROUP_MUTE_ALL, "群禁言",
                     actorName(userId) + (request.muteAll() ? " 开启了全员禁言" : " 关闭了全员禁言"));
+            changed = true;
+        }
+        if (request.avatarUrl() != null) {
+            String avatarUrl = request.avatarUrl().trim();
+            if (!avatarUrl.isEmpty()
+                    && !avatarUrl.startsWith("/api/v1/files/content?key=avatars")) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "群头像地址不合法");
+            }
+            group.setAvatarUrl(avatarUrl.isEmpty() ? null : avatarUrl);
+            changed = true;
+        }
+        if (request.maxMembers() != null) {
+            if (!GroupMember.ROLE_OWNER.equals(operator.getRole())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "只有群主可以修改群成员上限");
+            }
+            Long currentCount = groupMemberMapper.selectCount(
+                    new LambdaQueryWrapper<GroupMember>()
+                            .eq(GroupMember::getGroupId, group.getId()));
+            long current = currentCount == null ? 0 : currentCount;
+            if (request.maxMembers() < current) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "群成员上限不能小于当前成员数 " + current);
+            }
+            group.setMaxMembers(Math.min(MAX_MEMBERS_LIMIT, request.maxMembers()));
             changed = true;
         }
         if (changed) {
@@ -281,6 +309,54 @@ public class GroupService {
         if (!self) {
             publish(new NotificationEvent(targetUserId, NotificationEvent.GROUP_REMOVED,
                     "群聊通知", "你已被移出群聊「" + group.getName() + "」", String.valueOf(groupId)));
+        }
+    }
+
+    @Transactional
+    public GroupDetailResponse transferOwner(Long groupId, Long operatorId, Long targetUserId) {
+        Group group = requireGroup(groupId);
+        GroupMember operator = requireMember(groupId, operatorId);
+        if (!GroupMember.ROLE_OWNER.equals(operator.getRole())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只有群主可以转让群主");
+        }
+        if (operatorId.equals(targetUserId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "新群主不能是自己");
+        }
+        GroupMember target = requireMember(groupId, targetUserId);
+        target.setRole(GroupMember.ROLE_OWNER);
+        operator.setRole(GroupMember.ROLE_ADMIN);
+        groupMemberMapper.updateById(target);
+        groupMemberMapper.updateById(operator);
+        group.setOwnerId(targetUserId);
+        group.setUpdatedAt(LocalDateTime.now());
+        groupMapper.updateById(group);
+        conversationService.setMemberRole(group.getConversationId(), targetUserId, GroupMember.ROLE_OWNER);
+        conversationService.setMemberRole(group.getConversationId(), operatorId, GroupMember.ROLE_ADMIN);
+        conversationService.updateOwner(group.getConversationId(), targetUserId);
+        notifyMembers(group, NotificationEvent.GROUP_OWNER_TRANSFERRED, "群主变更",
+                actorName(operatorId) + " 将群主转让给了 " + displayName(targetUserId));
+        return detail(group, operatorId);
+    }
+
+    /**
+     * 解散群：只允许群主；移除全部会话成员并删除群资料，消息记录保留用于审计。
+     */
+    @Transactional
+    public void dissolve(Long groupId, Long operatorId) {
+        Group group = requireGroup(groupId);
+        GroupMember operator = requireMember(groupId, operatorId);
+        if (!GroupMember.ROLE_OWNER.equals(operator.getRole())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "只有群主可以解散群聊");
+        }
+        List<Long> members = memberIds(groupId);
+        conversationService.removeAllMembers(group.getConversationId());
+        groupMemberMapper.delete(new LambdaQueryWrapper<GroupMember>()
+                .eq(GroupMember::getGroupId, groupId));
+        groupMapper.deleteById(groupId);
+        for (Long memberId : members) {
+            publish(new NotificationEvent(memberId, NotificationEvent.GROUP_DISSOLVED,
+                    "群聊已解散", "群聊「" + group.getName() + "」已被群主解散",
+                    String.valueOf(groupId)));
         }
     }
 
@@ -576,6 +652,7 @@ public class GroupService {
                 group.getNotice(),
                 normalizeJoinMode(group.getJoinMode()),
                 group.getMuteAll() != null && group.getMuteAll() == 1,
+                group.getMaxMembers() == null ? defaultMaxMembers : group.getMaxMembers(),
                 me.getMuteUntil() == null ? null : me.getMuteUntil().toString(),
                 memberResponses.size(),
                 me.getRole(),
@@ -596,6 +673,7 @@ public class GroupService {
                 group.getNotice(),
                 normalizeJoinMode(group.getJoinMode()),
                 group.getMuteAll() != null && group.getMuteAll() == 1,
+                group.getMaxMembers() == null ? defaultMaxMembers : group.getMaxMembers(),
                 count == null ? 0 : count,
                 myRole,
                 group.getCreatedAt() == null ? null : group.getCreatedAt().toString()
@@ -668,10 +746,13 @@ public class GroupService {
     }
 
     private void ensureCapacity(Long groupId, int adding) {
+        Group group = requireGroup(groupId);
+        int limit = group.getMaxMembers() == null
+                ? defaultMaxMembers : Math.min(MAX_MEMBERS_LIMIT, group.getMaxMembers());
         Long count = groupMemberMapper.selectCount(new LambdaQueryWrapper<GroupMember>()
                 .eq(GroupMember::getGroupId, groupId));
-        if ((count == null ? 0 : count) + adding > MAX_MEMBERS) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "群成员不能超过 100 人");
+        if ((count == null ? 0 : count) + adding > limit) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "群成员不能超过 " + limit + " 人");
         }
     }
 

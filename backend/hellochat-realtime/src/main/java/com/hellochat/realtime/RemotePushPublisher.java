@@ -35,10 +35,21 @@ public class RemotePushPublisher {
     }
 
     public void publish(String gatewayInstanceId, Long userId, String payload) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("userId", userId);
+        message.put("payload", payload);
+        publish(gatewayInstanceId, message);
+    }
+
+    public void publishSessionKick(String gatewayInstanceId, Long userId, String sessionId) {
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("userId", userId);
+        message.put("closeSessionId", sessionId);
+        publish(gatewayInstanceId, message);
+    }
+
+    private void publish(String gatewayInstanceId, Map<String, Object> message) {
         try {
-            Map<String, Object> message = new LinkedHashMap<>();
-            message.put("userId", userId);
-            message.put("payload", payload);
             redisTemplate.convertAndSend(
                     "ws:gw:" + gatewayInstanceId,
                     objectMapper.writeValueAsString(message));
@@ -46,7 +57,7 @@ public class RemotePushPublisher {
         } catch (Exception ex) {
             failureCounter.increment();
             log.warn("remote push publish failed: gateway={}, userId={}, error={}",
-                    gatewayInstanceId, userId, ex.getMessage());
+                    gatewayInstanceId, message.get("userId"), ex.getMessage());
         }
     }
 }

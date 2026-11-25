@@ -2,6 +2,7 @@ package com.hellochat.realtime;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellochat.auth.infrastructure.redis.DeviceSessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import com.hellochat.auth.security.JwtService;
 import com.hellochat.common.api.ErrorCode;
@@ -42,22 +43,26 @@ import java.util.Map;
 public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFrame> {
 
     public static final AttributeKey<Long> USER_ID = AttributeKey.valueOf("hellochat.userId");
+    public static final AttributeKey<String> SESSION_ID = AttributeKey.valueOf("hellochat.sessionId");
 
     private static final Logger log = LoggerFactory.getLogger(WsFrameHandler.class);
 
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
+    private final DeviceSessionRegistry deviceSessionRegistry;
     private final MessageService messageService;
     private final WsSessionRegistry registry;
     private final ObjectMapper objectMapper;
 
     public WsFrameHandler(JwtService jwtService,
                           TokenBlacklist tokenBlacklist,
+                          DeviceSessionRegistry deviceSessionRegistry,
                           MessageService messageService,
                           WsSessionRegistry registry,
                           ObjectMapper objectMapper) {
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
+        this.deviceSessionRegistry = deviceSessionRegistry;
         this.messageService = messageService;
         this.registry = registry;
         this.objectMapper = objectMapper;
@@ -86,7 +91,11 @@ public class WsFrameHandler extends SimpleChannelInboundHandler<TextWebSocketFra
             if (tokenBlacklist.isBlacklisted(parsed.jti())) {
                 throw new BizException(ErrorCode.TOKEN_INVALID, "令牌已失效");
             }
+            if (!deviceSessionRegistry.isActive(parsed.sessionId())) {
+                throw new BizException(ErrorCode.TOKEN_INVALID, "登录设备已下线");
+            }
             ctx.channel().attr(USER_ID).set(parsed.userId());
+            ctx.channel().attr(SESSION_ID).set(parsed.sessionId());
             registry.add(parsed.userId(), ctx.channel());
 
             Map<String, Object> connected = frame("CONNECTED");

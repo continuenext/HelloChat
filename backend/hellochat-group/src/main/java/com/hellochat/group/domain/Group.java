@@ -18,6 +18,7 @@ public class Group {
     private String notice;
     private String joinMode;
     private Integer muteAll;
+    private Integer maxMembers;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -83,6 +84,14 @@ public class Group {
 
     public void setMuteAll(Integer muteAll) {
         this.muteAll = muteAll;
+    }
+
+    public Integer getMaxMembers() {
+        return maxMembers;
+    }
+
+    public void setMaxMembers(Integer maxMembers) {
+        this.maxMembers = maxMembers;
     }
 
     public LocalDateTime getCreatedAt() {

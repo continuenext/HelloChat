@@ -14,6 +14,7 @@ public class Friend {
     private Long userId;
     private Long friendId;
     private String remark;
+    private Integer starred;
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -46,6 +47,14 @@ public class Friend {
 
     public void setRemark(String remark) {
         this.remark = remark;
+    }
+
+    public Integer getStarred() {
+        return starred;
+    }
+
+    public void setStarred(Integer starred) {
+        this.starred = starred;
     }
 
     public LocalDateTime getCreatedAt() {

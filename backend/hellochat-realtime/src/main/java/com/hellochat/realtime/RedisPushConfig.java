@@ -30,6 +30,11 @@ public class RedisPushConfig {
                 String body = new String(message.getBody(), StandardCharsets.UTF_8);
                 JsonNode node = objectMapper.readTree(body);
                 Long userId = node.path("userId").asLong();
+                String sessionId = node.path("closeSessionId").asText("");
+                if (!sessionId.isBlank()) {
+                    registry.closeSessionLocal(userId, sessionId);
+                    return;
+                }
                 String payload = node.path("payload").asText();
                 registry.pushLocal(userId, payload);
             } catch (Exception ex) {

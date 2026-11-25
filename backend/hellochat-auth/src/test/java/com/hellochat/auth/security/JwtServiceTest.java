@@ -22,7 +22,7 @@ class JwtServiceTest {
     @Test
     void issueAndParseAccessToken() {
         JwtService service = newService();
-        TokenPair pair = service.issue(1001L, "alice");
+        TokenPair pair = service.issue(1001L, "alice", "sid-test");
         assertNotNull(pair.accessToken());
         assertNotNull(pair.refreshToken());
 
@@ -31,19 +31,20 @@ class JwtServiceTest {
         assertEquals("alice", parsed.username());
         assertEquals(JwtService.TYPE_ACCESS, parsed.type());
         assertNotNull(parsed.jti());
+        assertEquals("sid-test", parsed.sessionId());
     }
 
     @Test
     void refreshTokenCannotBeUsedAsAccessToken() {
         JwtService service = newService();
-        TokenPair pair = service.issue(1001L, "alice");
+        TokenPair pair = service.issue(1001L, "alice", "sid-test");
         assertThrows(BizException.class, () -> service.parseAccess(pair.refreshToken()));
     }
 
     @Test
     void rejectsTamperedToken() {
         JwtService service = newService();
-        TokenPair pair = service.issue(1001L, "alice");
+        TokenPair pair = service.issue(1001L, "alice", "sid-test");
         String tampered = pair.accessToken().substring(0, pair.accessToken().length() - 3) + "abc";
         assertThrows(BizException.class, () -> service.parseAccess(tampered));
     }

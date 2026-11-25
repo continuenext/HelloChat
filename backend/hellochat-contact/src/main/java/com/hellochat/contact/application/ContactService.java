@@ -7,15 +7,22 @@ import com.hellochat.common.exception.BizException;
 import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.api.dto.BlacklistResponse;
+import com.hellochat.contact.api.dto.CreateFriendTagRequest;
 import com.hellochat.contact.api.dto.FriendRequestResponse;
 import com.hellochat.contact.api.dto.FriendResponse;
+import com.hellochat.contact.api.dto.FriendTagResponse;
+import com.hellochat.contact.api.dto.UpdateFriendRequest;
 import com.hellochat.contact.api.dto.UserSummary;
 import com.hellochat.contact.domain.BlacklistEntry;
 import com.hellochat.contact.domain.Friend;
 import com.hellochat.contact.domain.FriendRequest;
+import com.hellochat.contact.domain.FriendTag;
+import com.hellochat.contact.domain.FriendTagLink;
 import com.hellochat.contact.infrastructure.mapper.BlacklistMapper;
 import com.hellochat.contact.infrastructure.mapper.FriendMapper;
 import com.hellochat.contact.infrastructure.mapper.FriendRequestMapper;
+import com.hellochat.contact.infrastructure.mapper.FriendTagLinkMapper;
+import com.hellochat.contact.infrastructure.mapper.FriendTagMapper;
 import com.hellochat.user.application.UserService;
 import com.hellochat.user.domain.User;
 import org.springframework.context.ApplicationEventPublisher;
@@ -32,25 +39,34 @@ public class ContactService {
     private final FriendRequestMapper friendRequestMapper;
     private final FriendMapper friendMapper;
     private final BlacklistMapper blacklistMapper;
+    private final FriendTagMapper friendTagMapper;
+    private final FriendTagLinkMapper friendTagLinkMapper;
     private final UserService userService;
     private final ApplicationEventPublisher eventPublisher;
     private final RateLimitService rateLimitService;
     private final ContentModerationService moderationService;
+    private final PresenceService presenceService;
 
     public ContactService(FriendRequestMapper friendRequestMapper,
                           FriendMapper friendMapper,
                           BlacklistMapper blacklistMapper,
+                          FriendTagMapper friendTagMapper,
+                          FriendTagLinkMapper friendTagLinkMapper,
                           UserService userService,
                           ApplicationEventPublisher eventPublisher,
                           RateLimitService rateLimitService,
-                          ContentModerationService moderationService) {
+                          ContentModerationService moderationService,
+                          PresenceService presenceService) {
         this.friendRequestMapper = friendRequestMapper;
         this.friendMapper = friendMapper;
         this.blacklistMapper = blacklistMapper;
+        this.friendTagMapper = friendTagMapper;
+        this.friendTagLinkMapper = friendTagLinkMapper;
         this.userService = userService;
         this.eventPublisher = eventPublisher;
         this.rateLimitService = rateLimitService;
         this.moderationService = moderationService;
+        this.presenceService = presenceService;
     }
 
     @Transactional
@@ -134,9 +150,25 @@ public class ContactService {
     }
 
     public List<FriendResponse> listFriends(Long userId) {
+        List<FriendTag> tags = friendTagMapper.selectList(new LambdaQueryWrapper<FriendTag>()
+                .eq(FriendTag::getUserId, userId));
+        java.util.Map<Long, FriendTagResponse> tagById = tags.stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        FriendTag::getId,
+                        tag -> new FriendTagResponse(tag.getId(), tag.getName())));
+        java.util.Map<Long, List<FriendTagResponse>> tagsByFriend = new java.util.HashMap<>();
+        for (FriendTagLink link : friendTagLinkMapper.selectList(
+                new LambdaQueryWrapper<FriendTagLink>().eq(FriendTagLink::getUserId, userId))) {
+            FriendTagResponse tag = tagById.get(link.getTagId());
+            if (tag != null) {
+                tagsByFriend.computeIfAbsent(link.getFriendId(), ignored -> new java.util.ArrayList<>())
+                        .add(tag);
+            }
+        }
         return friendMapper.selectList(
                         new LambdaQueryWrapper<Friend>()
                                 .eq(Friend::getUserId, userId)
+                                .orderByDesc(Friend::getStarred)
                                 .orderByAsc(Friend::getCreatedAt))
                 .stream()
                 .map(friend -> {
@@ -147,10 +179,115 @@ public class ContactService {
                             user.getNickname(),
                             user.getAvatarUrl(),
                             user.getSignature(),
-                            friend.getRemark()
+                            friend.getRemark(),
+                            friend.getStarred() != null && friend.getStarred() == 1,
+                            presenceService.presenceOf(user.getId()),
+                            tagsByFriend.getOrDefault(friend.getFriendId(), List.of())
                     );
                 })
                 .toList();
+    }
+
+    @Transactional
+    public void updateFriend(Long userId, Long friendId, UpdateFriendRequest request) {
+        Friend friend = friendMapper.selectOne(new LambdaQueryWrapper<Friend>()
+                .eq(Friend::getUserId, userId)
+                .eq(Friend::getFriendId, friendId));
+        if (friend == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "好友不存在");
+        }
+        if (request.remark() != null) {
+            String remark = request.remark().trim();
+            if (remark.length() > 32) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "备注不能超过 32 字");
+            }
+            moderationService.check(remark);
+            friend.setRemark(remark.isEmpty() ? null : remark);
+        }
+        if (request.starred() != null) {
+            friend.setStarred(request.starred() ? 1 : 0);
+        }
+        friendMapper.updateById(friend);
+    }
+
+    public User updatePresence(Long userId, String mode) {
+        return presenceService.updateMode(userId, mode);
+    }
+
+    public List<FriendTagResponse> listTags(Long userId) {
+        return friendTagMapper.selectList(new LambdaQueryWrapper<FriendTag>()
+                        .eq(FriendTag::getUserId, userId)
+                        .orderByAsc(FriendTag::getCreatedAt))
+                .stream()
+                .map(tag -> new FriendTagResponse(tag.getId(), tag.getName()))
+                .toList();
+    }
+
+    @Transactional
+    public FriendTagResponse createTag(Long userId, CreateFriendTagRequest request) {
+        String name = request.name().trim();
+        if (name.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "标签名称不能为空");
+        }
+        moderationService.check(name);
+        rateLimitService.check("rl:friend_tag:" + userId, 60, Duration.ofHours(1));
+        FriendTag tag = new FriendTag();
+        tag.setUserId(userId);
+        tag.setName(name);
+        tag.setCreatedAt(LocalDateTime.now());
+        try {
+            friendTagMapper.insert(tag);
+        } catch (org.springframework.dao.DuplicateKeyException ex) {
+            throw new BizException(ErrorCode.CONFLICT, "标签已存在");
+        }
+        return new FriendTagResponse(tag.getId(), tag.getName());
+    }
+
+    @Transactional
+    public void deleteTag(Long userId, Long tagId) {
+        FriendTag tag = friendTagMapper.selectById(tagId);
+        if (tag == null || !tag.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "标签不存在");
+        }
+        friendTagMapper.deleteById(tagId);
+        friendTagLinkMapper.delete(new LambdaQueryWrapper<FriendTagLink>()
+                .eq(FriendTagLink::getUserId, userId)
+                .eq(FriendTagLink::getTagId, tagId));
+    }
+
+    @Transactional
+    public void setFriendTags(Long userId, Long friendId, List<Long> tagIds) {
+        if (!isFriend(userId, friendId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "好友不存在");
+        }
+        List<Long> ids = tagIds == null ? List.of() : tagIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .limit(20)
+                .toList();
+        if (!ids.isEmpty()) {
+            Long count = friendTagMapper.selectCount(new LambdaQueryWrapper<FriendTag>()
+                    .eq(FriendTag::getUserId, userId)
+                    .in(FriendTag::getId, ids));
+            if (count == null || count != ids.size()) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "标签不存在");
+            }
+        }
+        friendTagLinkMapper.delete(new LambdaQueryWrapper<FriendTagLink>()
+                .eq(FriendTagLink::getUserId, userId)
+                .eq(FriendTagLink::getFriendId, friendId));
+        for (Long tagId : ids) {
+            FriendTagLink link = new FriendTagLink();
+            link.setUserId(userId);
+            link.setFriendId(friendId);
+            link.setTagId(tagId);
+            link.setCreatedAt(LocalDateTime.now());
+            try {
+                friendTagLinkMapper.insert(link);
+            } catch (org.springframework.dao.DuplicateKeyException ignored) {
+                // 幂等
+            }
+        }
     }
 
     @Transactional
@@ -161,6 +298,13 @@ public class ContactService {
         friendMapper.delete(new LambdaQueryWrapper<Friend>()
                 .eq(Friend::getUserId, friendUserId)
                 .eq(Friend::getFriendId, userId));
+        friendTagLinkMapper.delete(new LambdaQueryWrapper<FriendTagLink>()
+                .and(wrapper -> wrapper
+                        .eq(FriendTagLink::getUserId, userId)
+                        .eq(FriendTagLink::getFriendId, friendUserId)
+                        .or()
+                        .eq(FriendTagLink::getUserId, friendUserId)
+                        .eq(FriendTagLink::getFriendId, userId)));
     }
 
     public List<BlacklistResponse> listBlacklist(Long userId) {
@@ -253,6 +397,7 @@ public class ContactService {
         Friend friend = new Friend();
         friend.setUserId(userId);
         friend.setFriendId(friendId);
+        friend.setStarred(0);
         friend.setCreatedAt(LocalDateTime.now());
         friendMapper.insert(friend);
     }

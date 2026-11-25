@@ -32,6 +32,7 @@ public class UserService {
         user.setUsername(username);
         user.setNickname(nickname);
         user.setStatus(0);
+        user.setPresenceMode("ONLINE");
         userMapper.insert(user);
         return user;
     }
@@ -84,6 +85,17 @@ public class UserService {
                         .or()
                         .like(User::getNickname, kw))
                 .last("LIMIT 20"));
+    }
+
+    public User updatePresenceMode(Long id, String mode) {
+        String normalized = mode == null ? "" : mode.trim().toUpperCase();
+        if (!"ONLINE".equals(normalized) && !"BUSY".equals(normalized)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "在线状态只能是 ONLINE 或 BUSY");
+        }
+        User user = findById(id);
+        user.setPresenceMode(normalized);
+        userMapper.updateById(user);
+        return user;
     }
 
     public User updateProfile(Long id, UpdateProfileRequest request) {

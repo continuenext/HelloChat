@@ -211,17 +211,45 @@
     if (buffer.trim()) dispatch(buffer);
   }
 
+  function deviceInfo() {
+    let deviceId = '';
+    try {
+      deviceId = localStorage.getItem('hellochat_device_id') || '';
+      if (!deviceId) {
+        deviceId = (window.crypto && window.crypto.randomUUID)
+          ? window.crypto.randomUUID().replace(/-/g, '')
+          : 'dev_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('hellochat_device_id', deviceId);
+      }
+    } catch (e) {
+      deviceId = 'dev_anonymous';
+    }
+    const ua = navigator.userAgent || '';
+    const browser = /Edg\//.test(ua) ? 'Edge'
+      : /Chrome\//.test(ua) ? 'Chrome'
+      : /Firefox\//.test(ua) ? 'Firefox'
+      : /Safari\//.test(ua) ? 'Safari' : '浏览器';
+    const platform = /Android/.test(ua) ? 'Android'
+      : /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+      : /Windows/.test(ua) ? 'Windows'
+      : /Mac OS/.test(ua) ? 'macOS'
+      : /Linux/.test(ua) ? 'Linux' : 'Web';
+    return { deviceId, deviceName: browser + ' · ' + platform };
+  }
+
   async function login(account, password) {
+    const device = deviceInfo();
     const data = await request('/auth/login', {
-      method: 'POST', body: { account, password }, auth: false
+      method: 'POST', body: Object.assign({ account, password }, device), auth: false
     });
     setTokens(data);
     return data;
   }
 
   async function register(username, password, nickname) {
+    const device = deviceInfo();
     const data = await request('/auth/register', {
-      method: 'POST', body: { username, password, nickname }, auth: false
+      method: 'POST', body: Object.assign({ username, password, nickname }, device), auth: false
     });
     setTokens(data);
     return data;

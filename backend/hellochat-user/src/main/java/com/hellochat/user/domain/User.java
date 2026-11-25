@@ -15,6 +15,7 @@ public class User {
     private String signature;
     private Integer status;
     private String platformRole;
+    private String presenceMode;
 
     public String getPlatformRole() {
         return platformRole;
@@ -22,6 +23,14 @@ public class User {
 
     public void setPlatformRole(String platformRole) {
         this.platformRole = platformRole;
+    }
+
+    public String getPresenceMode() {
+        return presenceMode;
+    }
+
+    public void setPresenceMode(String presenceMode) {
+        this.presenceMode = presenceMode;
     }
 
     public Long getId() {

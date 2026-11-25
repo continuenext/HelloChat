@@ -9,6 +9,7 @@ public record GroupResponse(
         String notice,
         String joinMode,
         boolean muteAll,
+        int maxMembers,
         long memberCount,
         String myRole,
         String createdAt

@@ -12,6 +12,9 @@ public record CreateMomentRequest(
         List<@Size(max = 512, message = "图片 URL 过长") String> images,
 
         @Size(max = 16, message = "可见性参数过长")
-        String visibility
+        String visibility,
+
+        @Size(max = 200, message = "部分可见好友最多 200 人")
+        List<Long> visibleUserIds
 ) {
 }

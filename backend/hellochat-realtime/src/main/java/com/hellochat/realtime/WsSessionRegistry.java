@@ -1,11 +1,13 @@
 package com.hellochat.realtime;
 
+import com.hellochat.common.event.UserConnectivityEvent;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.websocketx.TextWebSocketFrame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
 import java.util.Collection;
@@ -29,12 +31,15 @@ public class WsSessionRegistry {
     private final AtomicInteger connectionCount = new AtomicInteger();
     private final WsRouteRegistry routeRegistry;
     private final RemotePushPublisher remotePushPublisher;
+    private final ApplicationEventPublisher eventPublisher;
 
     public WsSessionRegistry(WsRouteRegistry routeRegistry,
                              RemotePushPublisher remotePushPublisher,
+                             ApplicationEventPublisher eventPublisher,
                              MeterRegistry meterRegistry) {
         this.routeRegistry = routeRegistry;
         this.remotePushPublisher = remotePushPublisher;
+        this.eventPublisher = eventPublisher;
         Gauge.builder("hellochat.ws.connections", connectionCount, AtomicInteger::get)
                 .description("当前实例的 WebSocket 连接数")
                 .register(meterRegistry);
@@ -44,21 +49,30 @@ public class WsSessionRegistry {
     }
 
     public void add(Long userId, Channel channel) {
+        final boolean[] firstLocal = {false};
         sessions.compute(userId, (key, channels) -> {
             Set<Channel> set = channels == null ? ConcurrentHashMap.newKeySet() : channels;
+            if (set.isEmpty()) {
+                firstLocal[0] = true;
+            }
             set.add(channel);
             return set;
         });
         connectionCount.incrementAndGet();
         // SADD 幂等；注册路由后其他实例才可跨网关投递
         routeRegistry.registerUser(userId);
+        if (firstLocal[0]) {
+            eventPublisher.publishEvent(new UserConnectivityEvent(userId, true));
+        }
     }
 
     public void remove(Long userId, Channel channel) {
         final boolean[] removed = {false};
+        final boolean[] lastLocal = {false};
         sessions.computeIfPresent(userId, (key, channels) -> {
             removed[0] = channels.remove(channel);
             if (channels.isEmpty()) {
+                lastLocal[0] = true;
                 routeRegistry.unregisterUser(userId);
                 return null;
             }
@@ -67,11 +81,41 @@ public class WsSessionRegistry {
         if (removed[0]) {
             connectionCount.decrementAndGet();
         }
+        if (lastLocal[0]) {
+            eventPublisher.publishEvent(new UserConnectivityEvent(userId, false));
+        }
     }
 
     public boolean isOnline(Long userId) {
         Set<Channel> channels = sessions.get(userId);
         return channels != null && !channels.isEmpty();
+    }
+
+    public void closeSessionLocal(Long userId, String sessionId) {
+        Set<Channel> channels = sessions.get(userId);
+        if (channels == null || sessionId == null) {
+            return;
+        }
+        for (Channel channel : channels) {
+            if (sessionId.equals(channel.attr(WsFrameHandler.SESSION_ID).get())) {
+                channel.close();
+            }
+        }
+    }
+
+    /**
+     * 撤销某个登录设备：关闭该 sid 的本地连接，并通知其他网关清理。
+     */
+    public void kickSession(Long userId, String sessionId) {
+        closeSessionLocal(userId, sessionId);
+        try {
+            for (String instanceId : routeRegistry.otherInstances(userId)) {
+                remotePushPublisher.publishSessionKick(instanceId, userId, sessionId);
+            }
+        } catch (Exception ex) {
+            log.warn("remote session kick failed: userId={}, sid={}, error={}",
+                    userId, sessionId, ex.getMessage());
+        }
     }
 
     /**

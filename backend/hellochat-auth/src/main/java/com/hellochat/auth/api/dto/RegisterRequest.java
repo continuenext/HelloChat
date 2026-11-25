@@ -15,6 +15,12 @@ public record RegisterRequest(
         String password,
 
         @Size(max = 32, message = "昵称长度不能超过 32")
-        String nickname
+        String nickname,
+
+        @Size(max = 64, message = "设备 ID 过长")
+        String deviceId,
+
+        @Size(max = 64, message = "设备名称过长")
+        String deviceName
 ) {
 }

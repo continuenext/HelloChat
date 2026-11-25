@@ -16,6 +16,7 @@ import com.hellochat.group.api.dto.GroupResponse;
 import com.hellochat.group.api.dto.JoinGroupRequest;
 import com.hellochat.group.api.dto.MuteMemberRequest;
 import com.hellochat.group.api.dto.SetRoleRequest;
+import com.hellochat.group.api.dto.TransferOwnerRequest;
 import com.hellochat.group.api.dto.UpdateGroupRequest;
 import com.hellochat.group.application.GroupService;
 import jakarta.validation.Valid;
@@ -70,6 +71,22 @@ public class GroupController {
                                                    @PathVariable("id") Long groupId,
                                                    @Valid @RequestBody UpdateGroupRequest request) {
         return ApiResponse.ok(groupService.update(groupId, requireId(principal), request));
+    }
+
+    @DeleteMapping("/{id}")
+    public ApiResponse<Void> dissolve(@AuthenticationPrincipal UserPrincipal principal,
+                                      @PathVariable("id") Long groupId) {
+        groupService.dissolve(groupId, requireId(principal));
+        return ApiResponse.ok();
+    }
+
+    @PatchMapping("/{id}/owner")
+    public ApiResponse<GroupDetailResponse> transferOwner(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long groupId,
+            @Valid @RequestBody TransferOwnerRequest request) {
+        return ApiResponse.ok(groupService.transferOwner(
+                groupId, requireId(principal), request.userId()));
     }
 
     @PostMapping("/{id}/invites")

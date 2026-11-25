@@ -1,6 +1,7 @@
 package com.hellochat.realtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hellochat.auth.infrastructure.redis.DeviceSessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import com.hellochat.auth.security.JwtService;
 import com.hellochat.message.application.MessageService;
@@ -40,6 +41,7 @@ public class RealtimeServer {
 
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
+    private final DeviceSessionRegistry deviceSessionRegistry;
     private final MessageService messageService;
     private final WsSessionRegistry registry;
     private final ObjectMapper objectMapper;
@@ -55,11 +57,13 @@ public class RealtimeServer {
 
     public RealtimeServer(JwtService jwtService,
                           TokenBlacklist tokenBlacklist,
+                          DeviceSessionRegistry deviceSessionRegistry,
                           MessageService messageService,
                           WsSessionRegistry registry,
                           ObjectMapper objectMapper) {
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
+        this.deviceSessionRegistry = deviceSessionRegistry;
         this.messageService = messageService;
         this.registry = registry;
         this.objectMapper = objectMapper;
@@ -90,7 +94,8 @@ public class RealtimeServer {
                                     .build();
                             pipeline.addLast(new WebSocketServerProtocolHandler(wsConfig));
                             pipeline.addLast(new WsFrameHandler(
-                                    jwtService, tokenBlacklist, messageService, registry, objectMapper));
+                                    jwtService, tokenBlacklist, deviceSessionRegistry,
+                                    messageService, registry, objectMapper));
                         }
                     });
             serverChannel = bootstrap.bind(host, port).sync().channel();

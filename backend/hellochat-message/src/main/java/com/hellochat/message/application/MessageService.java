@@ -1,16 +1,19 @@
 package com.hellochat.message.application;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.MessageRecalledEvent;
 import com.hellochat.common.event.MessageSentEvent;
+import com.hellochat.common.event.MessagesDeletedEvent;
 import com.hellochat.common.event.NotificationEvent;
 import com.hellochat.common.exception.BizException;
 import com.hellochat.common.moderation.ContentModerationService;
 import com.hellochat.common.ratelimit.RateLimitService;
 import com.hellochat.contact.application.ContactService;
+import com.hellochat.message.api.dto.FavoriteResponse;
 import com.hellochat.message.api.dto.ForwardMessageRequest;
 import com.hellochat.message.api.dto.HistoryResponse;
 import com.hellochat.message.api.dto.MessageResponse;
@@ -19,10 +22,14 @@ import com.hellochat.message.api.dto.SyncResponse;
 import com.hellochat.message.domain.Conversation;
 import com.hellochat.message.domain.ConversationMember;
 import com.hellochat.message.domain.Message;
+import com.hellochat.message.domain.MessageFavorite;
+import com.hellochat.message.domain.MessageUserDelete;
 import com.hellochat.message.infrastructure.cache.HotMessageCache;
 import com.hellochat.message.infrastructure.mapper.ConversationMapper;
 import com.hellochat.message.infrastructure.mapper.ConversationMemberMapper;
+import com.hellochat.message.infrastructure.mapper.MessageFavoriteMapper;
 import com.hellochat.message.infrastructure.mapper.MessageMapper;
+import com.hellochat.message.infrastructure.mapper.MessageUserDeleteMapper;
 import com.hellochat.user.application.UserService;
 import com.hellochat.user.domain.User;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -42,12 +49,15 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
 public class MessageService {
 
     private final MessageMapper messageMapper;
+    private final MessageUserDeleteMapper userDeleteMapper;
+    private final MessageFavoriteMapper favoriteMapper;
     private final ConversationMapper conversationMapper;
     private final ConversationMemberMapper memberMapper;
     private final ContactService contactService;
@@ -62,6 +72,8 @@ public class MessageService {
     private final int recallWindowSeconds;
 
     public MessageService(MessageMapper messageMapper,
+                          MessageUserDeleteMapper userDeleteMapper,
+                          MessageFavoriteMapper favoriteMapper,
                           ConversationMapper conversationMapper,
                           ConversationMemberMapper memberMapper,
                           ContactService contactService,
@@ -75,6 +87,8 @@ public class MessageService {
                           @Value("${app.rate-limit.message-per-second:20}") int messageRateLimitPerSecond,
                           @Value("${app.message.recall-window-seconds:120}") int recallWindowSeconds) {
         this.messageMapper = messageMapper;
+        this.userDeleteMapper = userDeleteMapper;
+        this.favoriteMapper = favoriteMapper;
         this.conversationMapper = conversationMapper;
         this.memberMapper = memberMapper;
         this.contactService = contactService;
@@ -214,6 +228,13 @@ public class MessageService {
             }
             throw new BizException(ErrorCode.CONFLICT, "消息重复发送");
         }
+
+        // 新消息到达后恢复此前被用户删除/隐藏的会话
+        memberMapper.update(null, new LambdaUpdateWrapper<ConversationMember>()
+                .eq(ConversationMember::getConversationId, conversationId)
+                .isNotNull(ConversationMember::getDeletedAt)
+                .set(ConversationMember::getDeletedAt, null)
+                .set(ConversationMember::getUpdatedAt, LocalDateTime.now()));
 
         List<Long> memberIds = memberIds(conversationId);
         eventPublisher.publishEvent(new MessageSentEvent(
@@ -435,17 +456,147 @@ public class MessageService {
         return responses;
     }
 
+    /**
+     * 当前账号删除消息：只对本人生效，写删除标记供历史/同步过滤，并推送到该用户其他设备。
+     */
+    @Transactional
+    public List<Long> deleteMessages(Long userId, Long conversationId, List<Long> messageIds) {
+        requireConversation(conversationId);
+        requireMember(conversationId, userId);
+        List<Long> ids = messageIds == null ? List.of() : messageIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .limit(100)
+                .toList();
+        List<Long> deleted = new ArrayList<>();
+        for (Long messageId : ids) {
+            Message message = messageMapper.selectById(messageId);
+            if (message == null || !conversationId.equals(message.getConversationId())) {
+                continue;
+            }
+            MessageUserDelete tombstone = new MessageUserDelete();
+            tombstone.setUserId(userId);
+            tombstone.setConversationId(conversationId);
+            tombstone.setMessageId(messageId);
+            tombstone.setSeq(message.getSeq());
+            tombstone.setCreatedAt(LocalDateTime.now());
+            try {
+                userDeleteMapper.insert(tombstone);
+            } catch (DuplicateKeyException ignored) {
+                // 已经删除过，保持幂等
+            }
+            deleted.add(messageId);
+        }
+        if (!deleted.isEmpty()) {
+            eventPublisher.publishEvent(new MessagesDeletedEvent(userId, conversationId, deleted));
+            meterRegistry.counter("hellochat.message.user_deleted")
+                    .increment(deleted.size());
+        }
+        return deleted;
+    }
+
+    public Set<Long> userDeletedMessageIds(Long userId, Long conversationId) {
+        return userDeleteMapper.selectList(new LambdaQueryWrapper<MessageUserDelete>()
+                        .eq(MessageUserDelete::getUserId, userId)
+                        .eq(MessageUserDelete::getConversationId, conversationId))
+                .stream()
+                .map(MessageUserDelete::getMessageId)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    @Transactional
+    public FavoriteResponse favorite(Long userId, Long conversationId, Long messageId) {
+        Conversation conversation = requireConversation(conversationId);
+        requireMember(conversationId, userId);
+        Message message = getMessage(conversationId, messageId);
+        if (message == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        if (message.isRecalled()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "已撤回的消息不能收藏");
+        }
+        if (Message.TYPE_REDPACKET.equals(message.getType())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "红包消息不能收藏");
+        }
+        MessageFavorite existing = favoriteMapper.selectOne(new LambdaQueryWrapper<MessageFavorite>()
+                .eq(MessageFavorite::getUserId, userId)
+                .eq(MessageFavorite::getMessageId, messageId));
+        if (existing != null) {
+            return toFavoriteResponse(existing);
+        }
+        MessageFavorite favorite = new MessageFavorite();
+        favorite.setUserId(userId);
+        favorite.setConversationId(conversation.getId());
+        favorite.setMessageId(messageId);
+        favorite.setMessageType(message.getType());
+        favorite.setContent(message.getContent());
+        favorite.setExtra(message.getExtra());
+        favorite.setSenderId(message.getSenderId());
+        favorite.setSenderName(displayName(message.getSenderId()));
+        favorite.setCreatedAt(LocalDateTime.now());
+        try {
+            favoriteMapper.insert(favorite);
+        } catch (DuplicateKeyException ignored) {
+            // 并发收藏，返回已存在记录
+            MessageFavorite concurrent = favoriteMapper.selectOne(new LambdaQueryWrapper<MessageFavorite>()
+                    .eq(MessageFavorite::getUserId, userId)
+                    .eq(MessageFavorite::getMessageId, messageId));
+            if (concurrent == null) {
+                throw new BizException(ErrorCode.CONFLICT, "收藏失败，请重试");
+            }
+            return toFavoriteResponse(concurrent);
+        }
+        return toFavoriteResponse(favorite);
+    }
+
+    public List<FavoriteResponse> favorites(Long userId, int limit) {
+        int size = Math.max(1, Math.min(limit, 100));
+        return favoriteMapper.selectList(new LambdaQueryWrapper<MessageFavorite>()
+                        .eq(MessageFavorite::getUserId, userId)
+                        .orderByDesc(MessageFavorite::getCreatedAt)
+                        .last("LIMIT " + size))
+                .stream()
+                .map(this::toFavoriteResponse)
+                .toList();
+    }
+
+    @Transactional
+    public void deleteFavorite(Long userId, Long favoriteId) {
+        MessageFavorite favorite = favoriteMapper.selectById(favoriteId);
+        if (favorite == null || !favorite.getUserId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "收藏不存在");
+        }
+        favoriteMapper.deleteById(favoriteId);
+    }
+
+    private FavoriteResponse toFavoriteResponse(MessageFavorite favorite) {
+        return new FavoriteResponse(
+                favorite.getId(),
+                favorite.getConversationId(),
+                favorite.getMessageId(),
+                favorite.getMessageType(),
+                favorite.getContent(),
+                favorite.getExtra(),
+                favorite.getSenderId(),
+                favorite.getSenderName(),
+                favorite.getCreatedAt() == null ? null : favorite.getCreatedAt().toString());
+    }
+
     public HistoryResponse history(Long userId, Long conversationId, Long beforeSeq, int limit) {
         requireConversation(conversationId);
         requireMember(conversationId, userId);
 
         int size = Math.max(1, Math.min(limit, 50));
+        Set<Long> deletedIds = userDeletedMessageIds(userId, conversationId);
         boolean latestPage = beforeSeq == null || beforeSeq <= 0;
         if (latestPage) {
             List<MessageResponse> cached = hotMessageCache.latest(conversationId, size);
             if (!cached.isEmpty()) {
                 Long nextBeforeSeq = cached.size() == size ? cached.get(0).seq() : null;
-                return new HistoryResponse(cached, nextBeforeSeq);
+                List<MessageResponse> visible = cached.stream()
+                        .filter(message -> !deletedIds.contains(message.id()))
+                        .toList();
+                return new HistoryResponse(visible, nextBeforeSeq);
             }
         }
 
@@ -460,12 +611,15 @@ public class MessageService {
         List<Message> ascending = new ArrayList<>(descending);
         Collections.reverse(ascending);
         Long nextBeforeSeq = ascending.size() == size ? ascending.get(0).getSeq() : null;
-        List<MessageResponse> responses = ascending.stream()
+        List<MessageResponse> allResponses = ascending.stream()
                 .map(MessageResponse::from)
                 .toList();
         if (latestPage) {
-            hotMessageCache.cacheAll(conversationId, responses);
+            hotMessageCache.cacheAll(conversationId, allResponses);
         }
+        List<MessageResponse> responses = allResponses.stream()
+                .filter(message -> !deletedIds.contains(message.id()))
+                .toList();
         return new HistoryResponse(responses, nextBeforeSeq);
     }
 
@@ -499,9 +653,14 @@ public class MessageService {
                         .orderByAsc(Message::getSeq)
                         .last("LIMIT " + size));
 
-        List<MessageResponse> responses = messages.stream().map(MessageResponse::from).toList();
+        Set<Long> deletedIds = userDeletedMessageIds(userId, conversationId);
+        List<MessageResponse> responses = messages.stream()
+                .filter(message -> !deletedIds.contains(message.getId()))
+                .map(MessageResponse::from)
+                .toList();
         long lastSeq = conversation.getLastSeq() == null ? 0L : conversation.getLastSeq();
-        Long nextAfterSeq = responses.isEmpty() ? null : responses.get(responses.size() - 1).seq();
+        Long nextAfterSeq = messages.isEmpty()
+                ? null : messages.get(messages.size() - 1).getSeq();
         boolean hasMore = nextAfterSeq != null && nextAfterSeq < lastSeq;
         return new SyncResponse(responses, lastSeq, hasMore, nextAfterSeq);
     }

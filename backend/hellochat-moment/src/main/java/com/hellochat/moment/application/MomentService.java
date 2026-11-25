@@ -15,6 +15,7 @@ import com.hellochat.moment.api.dto.CreateMomentRequest;
 import com.hellochat.moment.api.dto.FeedResponse;
 import com.hellochat.moment.api.dto.LikeResponse;
 import com.hellochat.moment.api.dto.MomentCommentResponse;
+import com.hellochat.moment.api.dto.MomentReportResponse;
 import com.hellochat.moment.api.dto.MomentResponse;
 import com.hellochat.moment.api.dto.ReportMomentRequest;
 import com.hellochat.moment.domain.Moment;
@@ -33,6 +34,8 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -94,13 +97,11 @@ public class MomentService {
             throw new BizException(ErrorCode.BAD_REQUEST, "最多上传 9 张图片");
         }
         for (String image : images) {
-            if (image.length() > 512
-                    || (!image.startsWith("http://") && !image.startsWith("https://"))) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "图片地址不合法");
-            }
+            validateMomentImage(userId, image);
         }
         moderationService.check(content);
         String visibility = normalizeVisibility(request.visibility());
+        List<Long> visibleUserIds = normalizeVisibleUsers(userId, visibility, request.visibleUserIds());
         rateLimitService.check("rl:moment_create:" + userId, 60, Duration.ofHours(1));
         LocalDateTime now = LocalDateTime.now();
 
@@ -109,6 +110,8 @@ public class MomentService {
         moment.setContent(content);
         try {
             moment.setImages(objectMapper.writeValueAsString(images));
+            moment.setVisibleUserIds(visibleUserIds.isEmpty()
+                    ? null : objectMapper.writeValueAsString(visibleUserIds));
         } catch (Exception ex) {
             throw new BizException(ErrorCode.BAD_REQUEST, "图片参数错误");
         }
@@ -118,7 +121,9 @@ public class MomentService {
         moment.setUpdatedAt(now);
         momentMapper.insert(moment);
 
-        Set<Long> audience = momentAudience(userId);
+        Set<Long> audience = Moment.VISIBILITY_PARTIAL.equals(visibility)
+                ? new HashSet<>(visibleUserIds) : momentAudience(userId);
+        audience.add(userId);
         feedCache.evictUsers(audience);
         if (!Moment.VISIBILITY_PRIVATE.equals(visibility)) {
             String actor = actorName(userId);
@@ -159,16 +164,26 @@ public class MomentService {
         if (beforeId != null && beforeId > 0) {
             wrapper.lt(Moment::getId, beforeId);
         }
-        wrapper.orderByDesc(Moment::getId).last("LIMIT " + size);
+        int fetchSize = Math.min(200, Math.max(size, size * 4));
+        wrapper.orderByDesc(Moment::getId).last("LIMIT " + fetchSize);
 
         List<Moment> moments = momentMapper.selectList(wrapper);
-        List<MomentResponse> responses = moments.stream()
+        List<Moment> visibleMoments = moments.stream()
+                .filter(moment -> canView(moment, userId))
+                .limit(size)
+                .toList();
+        List<MomentResponse> responses = visibleMoments.stream()
                 .map(moment -> toResponse(moment, userId))
                 .filter(Objects::nonNull)
                 .toList();
-        Long nextBeforeId = moments.size() == size
-                ? moments.get(moments.size() - 1).getId()
-                : null;
+        Long nextBeforeId;
+        if (visibleMoments.size() >= size) {
+            nextBeforeId = visibleMoments.get(visibleMoments.size() - 1).getId();
+        } else if (moments.size() == fetchSize) {
+            nextBeforeId = moments.get(moments.size() - 1).getId();
+        } else {
+            nextBeforeId = null;
+        }
         FeedResponse result = new FeedResponse(responses, nextBeforeId);
         if (beforeId == null || beforeId <= 0) {
             feedCache.put(userId, result, size);
@@ -336,6 +351,181 @@ public class MomentService {
         }
     }
 
+    /**
+     * 朋友圈内容搜索（MySQL LIKE，不依赖 Elasticsearch）。
+     */
+    public FeedResponse search(Long userId, String keyword, Long beforeId, int limit) {
+        String query = keyword == null ? "" : keyword.trim();
+        if (query.isEmpty()) {
+            return new FeedResponse(List.of(), null);
+        }
+        if (query.length() > 100) {
+            query = query.substring(0, 100);
+        }
+        int size = Math.max(1, Math.min(limit, 50));
+        int fetchSize = Math.min(200, Math.max(size, size * 4));
+        List<Long> userIds = new ArrayList<>();
+        userIds.add(userId);
+        userIds.addAll(contactService.friendIds(userId));
+        LambdaQueryWrapper<Moment> wrapper = new LambdaQueryWrapper<Moment>()
+                .in(Moment::getUserId, userIds)
+                .eq(Moment::getDeleted, 0)
+                .like(Moment::getContent, query)
+                .and(w -> w.ne(Moment::getVisibility, Moment.VISIBILITY_PRIVATE)
+                        .or()
+                        .eq(Moment::getUserId, userId));
+        if (beforeId != null && beforeId > 0) {
+            wrapper.lt(Moment::getId, beforeId);
+        }
+        wrapper.orderByDesc(Moment::getId).last("LIMIT " + fetchSize);
+        List<Moment> moments = momentMapper.selectList(wrapper);
+        List<Moment> visible = moments.stream()
+                .filter(moment -> canView(moment, userId))
+                .limit(size)
+                .toList();
+        List<MomentResponse> responses = visible.stream()
+                .map(moment -> toResponse(moment, userId))
+                .filter(Objects::nonNull)
+                .toList();
+        Long nextBeforeId;
+        if (visible.size() >= size) {
+            nextBeforeId = visible.get(visible.size() - 1).getId();
+        } else if (moments.size() == fetchSize) {
+            nextBeforeId = moments.get(moments.size() - 1).getId();
+        } else {
+            nextBeforeId = null;
+        }
+        return new FeedResponse(responses, nextBeforeId);
+    }
+
+    public List<MomentReportResponse> listReports(Long adminId, int status, int limit) {
+        requireAdmin(adminId);
+        int size = Math.max(1, Math.min(limit, 100));
+        return reportMapper.selectList(new LambdaQueryWrapper<MomentReport>()
+                        .eq(MomentReport::getStatus, status)
+                        .orderByAsc(MomentReport::getCreatedAt)
+                        .last("LIMIT " + size))
+                .stream()
+                .map(this::toReportResponse)
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    @Transactional
+    public void handleReport(Long adminId, Long reportId, String action) {
+        requireAdmin(adminId);
+        String normalized = action == null ? "" : action.trim().toUpperCase();
+        if (!"DISMISS".equals(normalized) && !"DELETE".equals(normalized)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "action 只能是 DISMISS 或 DELETE");
+        }
+        MomentReport report = reportMapper.selectById(reportId);
+        if (report == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "举报不存在");
+        }
+        if (report.getStatus() != null && report.getStatus() != 0) {
+            throw new BizException(ErrorCode.CONFLICT, "该举报已处理");
+        }
+        report.setStatus("DELETE".equals(normalized) ? 2 : 1);
+        report.setAction(normalized);
+        report.setHandledBy(adminId);
+        report.setHandledAt(LocalDateTime.now());
+        reportMapper.updateById(report);
+        if ("DELETE".equals(normalized)) {
+            Moment moment = momentMapper.selectById(report.getMomentId());
+            if (moment != null && (moment.getDeleted() == null || moment.getDeleted() == 0)) {
+                moment.setDeleted(1);
+                moment.setUpdatedAt(LocalDateTime.now());
+                momentMapper.updateById(moment);
+                feedCache.evictUsers(momentAudience(moment.getUserId()));
+            }
+        }
+    }
+
+    private void requireAdmin(Long userId) {
+        if (!userService.isAdmin(userId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "需要管理员权限");
+        }
+    }
+
+    private MomentReportResponse toReportResponse(MomentReport report) {
+        User reporter = userService.findByIdOrNull(report.getReporterId());
+        Moment moment = momentMapper.selectById(report.getMomentId());
+        if (reporter == null || moment == null) {
+            return null;
+        }
+        User author = userService.findByIdOrNull(moment.getUserId());
+        if (author == null) {
+            return null;
+        }
+        return new MomentReportResponse(
+                report.getId(),
+                report.getMomentId(),
+                UserSummary.from(reporter),
+                UserSummary.from(author),
+                report.getReason(),
+                moment.getContent(),
+                parseImages(moment.getImages()),
+                report.getStatus() == null ? 0 : report.getStatus(),
+                report.getAction(),
+                report.getCreatedAt() == null ? null : report.getCreatedAt().toString(),
+                report.getHandledAt() == null ? null : report.getHandledAt().toString());
+    }
+
+    private boolean canView(Moment moment, Long userId) {
+        if (moment.getUserId().equals(userId)) {
+            return true;
+        }
+        String visibility = normalizeVisibility(moment.getVisibility());
+        if (Moment.VISIBILITY_PRIVATE.equals(visibility)) {
+            return false;
+        }
+        if (Moment.VISIBILITY_PUBLIC.equals(visibility)) {
+            return true;
+        }
+        boolean friend = contactService.isFriend(userId, moment.getUserId());
+        if (!friend) {
+            return false;
+        }
+        if (Moment.VISIBILITY_FRIENDS.equals(visibility)) {
+            return true;
+        }
+        return Moment.VISIBILITY_PARTIAL.equals(visibility)
+                && parseVisibleUserIds(moment.getVisibleUserIds()).contains(userId);
+    }
+
+    private List<Long> normalizeVisibleUsers(Long userId, String visibility, List<Long> requested) {
+        if (!Moment.VISIBILITY_PARTIAL.equals(visibility)) {
+            return List.of();
+        }
+        List<Long> ids = requested == null ? List.of() : requested.stream()
+                .filter(Objects::nonNull)
+                .filter(id -> !id.equals(userId))
+                .distinct()
+                .limit(200)
+                .toList();
+        if (ids.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请选择至少一位可见好友");
+        }
+        for (Long id : ids) {
+            if (!contactService.isFriend(userId, id)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "部分可见只能选择好友");
+            }
+        }
+        return ids;
+    }
+
+    private List<Long> parseVisibleUserIds(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<List<Long>>() {
+            });
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
     private void evictFeedFor(Moment moment, Long actorId) {
         Set<Long> userIds = momentAudience(moment.getUserId());
         userIds.add(actorId);
@@ -438,14 +628,41 @@ public class MomentService {
         }
     }
 
+    private void validateMomentImage(Long userId, String image) {
+        if (image == null || image.length() > 512) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "图片地址不合法");
+        }
+        int marker = image.indexOf("key=");
+        if (marker < 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "图片请先通过 HelloChat 上传");
+        }
+        String encoded = image.substring(marker + 4);
+        int amp = encoded.indexOf('&');
+        if (amp >= 0) {
+            encoded = encoded.substring(0, amp);
+        }
+        String objectKey;
+        try {
+            objectKey = URLDecoder.decode(encoded, StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "图片地址不合法");
+        }
+        if (!objectKey.startsWith("moments/" + userId + "/")) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "朋友圈图片必须先通过当前账号上传并通过内容审核");
+        }
+    }
+
     private String normalizeVisibility(String visibility) {
         String value = visibility == null || visibility.isBlank()
                 ? Moment.VISIBILITY_FRIENDS
                 : visibility.trim().toUpperCase();
         if (!Moment.VISIBILITY_PUBLIC.equals(value)
                 && !Moment.VISIBILITY_FRIENDS.equals(value)
-                && !Moment.VISIBILITY_PRIVATE.equals(value)) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "visibility 只能是 PUBLIC / FRIENDS / PRIVATE");
+                && !Moment.VISIBILITY_PRIVATE.equals(value)
+                && !Moment.VISIBILITY_PARTIAL.equals(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "visibility 只能是 PUBLIC / FRIENDS / PRIVATE / PARTIAL");
         }
         return value;
     }
@@ -460,16 +677,9 @@ public class MomentService {
 
     private Moment requireVisible(Long momentId, Long userId) {
         Moment moment = requireMoment(momentId);
-        if (moment.getUserId().equals(userId)) {
-            return moment;
-        }
-        if (Moment.VISIBILITY_PRIVATE.equals(moment.getVisibility())) {
+        if (!canView(moment, userId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权查看该动态");
         }
-        if (contactService.isFriend(userId, moment.getUserId())
-                || Moment.VISIBILITY_PUBLIC.equals(moment.getVisibility())) {
-            return moment;
-        }
-        throw new BizException(ErrorCode.FORBIDDEN, "无权查看该动态");
+        return moment;
     }
 }

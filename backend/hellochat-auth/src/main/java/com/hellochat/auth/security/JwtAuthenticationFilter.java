@@ -1,5 +1,6 @@
 package com.hellochat.auth.security;
 
+import com.hellochat.auth.infrastructure.redis.DeviceSessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.exception.BizException;
@@ -28,10 +29,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
+    private final DeviceSessionRegistry sessionRegistry;
 
-    public JwtAuthenticationFilter(JwtService jwtService, TokenBlacklist tokenBlacklist) {
+    public JwtAuthenticationFilter(JwtService jwtService, TokenBlacklist tokenBlacklist,
+                                   DeviceSessionRegistry sessionRegistry) {
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
+        this.sessionRegistry = sessionRegistry;
     }
 
     @Override
@@ -50,7 +54,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             if (tokenBlacklist.isBlacklisted(parsed.jti())) {
                 throw new BizException(ErrorCode.TOKEN_INVALID, "令牌已失效，请重新登录");
             }
-            UserPrincipal principal = new UserPrincipal(parsed.userId(), parsed.username());
+            if (!sessionRegistry.isActive(parsed.sessionId())) {
+                throw new BizException(ErrorCode.TOKEN_INVALID, "登录设备已下线，请重新登录");
+            }
+            UserPrincipal principal = new UserPrincipal(
+                    parsed.userId(), parsed.username(), parsed.sessionId());
             UsernamePasswordAuthenticationToken authentication =
                     new UsernamePasswordAuthenticationToken(
                             principal, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));

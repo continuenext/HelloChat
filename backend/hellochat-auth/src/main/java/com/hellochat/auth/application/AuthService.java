@@ -3,10 +3,11 @@ package com.hellochat.auth.application;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.hellochat.auth.api.dto.LoginRequest;
 import com.hellochat.auth.api.dto.RegisterRequest;
+import com.hellochat.auth.api.dto.SessionResponse;
 import com.hellochat.auth.api.dto.TokenResponse;
 import com.hellochat.auth.domain.UserAuth;
 import com.hellochat.auth.infrastructure.mapper.UserAuthMapper;
-import com.hellochat.auth.infrastructure.redis.SessionRegistry;
+import com.hellochat.auth.infrastructure.redis.DeviceSessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import com.hellochat.auth.security.JwtService;
 import com.hellochat.common.api.ErrorCode;
@@ -17,6 +18,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
 @Service
 public class AuthService {
 
@@ -25,24 +28,24 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
-    private final SessionRegistry sessionRegistry;
+    private final DeviceSessionRegistry deviceSessionRegistry;
 
     public AuthService(UserService userService,
                        UserAuthMapper userAuthMapper,
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
                        TokenBlacklist tokenBlacklist,
-                       SessionRegistry sessionRegistry) {
+                       DeviceSessionRegistry deviceSessionRegistry) {
         this.userService = userService;
         this.userAuthMapper = userAuthMapper;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
-        this.sessionRegistry = sessionRegistry;
+        this.deviceSessionRegistry = deviceSessionRegistry;
     }
 
     @Transactional
-    public TokenResponse register(RegisterRequest request) {
+    public TokenResponse register(RegisterRequest request, String ip, String userAgent) {
         String username = request.username().trim();
         if (userService.existsByUsername(username)) {
             throw new BizException(ErrorCode.USERNAME_TAKEN);
@@ -56,10 +59,10 @@ public class AuthService {
         auth.setUserId(user.getId());
         auth.setPasswordHash(passwordEncoder.encode(request.password()));
         userAuthMapper.insert(auth);
-        return startSessionAndIssueTokens(user);
+        return startSessionAndIssueTokens(user, request.deviceId(), request.deviceName(), ip, userAgent);
     }
 
-    public TokenResponse login(LoginRequest request) {
+    public TokenResponse login(LoginRequest request, String ip, String userAgent) {
         User user = userService.findByUsername(request.account().trim());
         if (user == null) {
             throw new BizException(ErrorCode.INVALID_CREDENTIALS);
@@ -69,7 +72,7 @@ public class AuthService {
         if (auth == null || !passwordEncoder.matches(request.password(), auth.getPasswordHash())) {
             throw new BizException(ErrorCode.INVALID_CREDENTIALS);
         }
-        return startSessionAndIssueTokens(user);
+        return startSessionAndIssueTokens(user, request.deviceId(), request.deviceName(), ip, userAgent);
     }
 
     /**
@@ -81,11 +84,13 @@ public class AuthService {
             throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN);
         }
         tokenBlacklist.blacklist(parsed.jti(), parsed.expiresAt());
-        if (!sessionRegistry.isActive(parsed.userId())) {
-            throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "会话已超过最长有效期，请重新登录");
+        DeviceSessionRegistry.SessionInfo session = deviceSessionRegistry.find(parsed.sessionId());
+        if (session == null || !session.userId().equals(parsed.userId())) {
+            throw new BizException(ErrorCode.INVALID_REFRESH_TOKEN, "登录设备已下线，请重新登录");
         }
+        deviceSessionRegistry.touch(parsed.sessionId(), null);
         User user = userService.findById(parsed.userId());
-        return issueTokens(user);
+        return issueTokens(user, parsed.sessionId());
     }
 
     /**
@@ -95,7 +100,7 @@ public class AuthService {
         try {
             JwtService.ParsedToken parsed = jwtService.parseAccess(accessToken);
             tokenBlacklist.blacklist(parsed.jti(), parsed.expiresAt());
-            sessionRegistry.clear(parsed.userId());
+            deviceSessionRegistry.revoke(parsed.userId(), parsed.sessionId());
         } catch (BizException ignored) {
             // access token 已过期或无效，仍尝试撤销 refresh token
         }
@@ -103,19 +108,35 @@ public class AuthService {
             try {
                 JwtService.ParsedToken parsedRefresh = jwtService.parseRefresh(refreshToken);
                 tokenBlacklist.blacklist(parsedRefresh.jti(), parsedRefresh.expiresAt());
+                deviceSessionRegistry.revoke(parsedRefresh.userId(), parsedRefresh.sessionId());
             } catch (BizException ignored) {
                 // refresh token 已过期或无效
             }
         }
     }
 
-    private TokenResponse startSessionAndIssueTokens(User user) {
-        sessionRegistry.start(user.getId());
-        return issueTokens(user);
+    public List<SessionResponse> sessions(Long userId, String currentSessionId) {
+        return deviceSessionRegistry.list(userId, currentSessionId);
     }
 
-    private TokenResponse issueTokens(User user) {
-        JwtService.TokenPair pair = jwtService.issue(user.getId(), user.getUsername());
+    public void revokeSession(Long userId, String sessionId) {
+        DeviceSessionRegistry.SessionInfo session = deviceSessionRegistry.find(sessionId);
+        if (session == null || !session.userId().equals(userId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "登录设备不存在");
+        }
+        deviceSessionRegistry.revoke(userId, sessionId);
+    }
+
+    private TokenResponse startSessionAndIssueTokens(User user, String deviceId,
+                                                     String deviceName,
+                                                     String ip, String userAgent) {
+        DeviceSessionRegistry.SessionInfo session = deviceSessionRegistry.create(
+                user.getId(), deviceId, deviceName, ip, userAgent);
+        return issueTokens(user, session.sessionId());
+    }
+
+    private TokenResponse issueTokens(User user, String sessionId) {
+        JwtService.TokenPair pair = jwtService.issue(user.getId(), user.getUsername(), sessionId);
         return new TokenResponse(pair.accessToken(), pair.refreshToken(),
                 pair.accessTtlSeconds(), "Bearer");
     }

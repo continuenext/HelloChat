@@ -30,6 +30,22 @@ async function register(name) {
   return { token, id: me.json.data.id, name };
 }
 
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=',
+  'base64');
+
+async function uploadMomentImage(token) {
+  const form = new FormData();
+  form.append('file', new Blob([TINY_PNG], { type: 'image/png' }), 'moment.png');
+  form.append('purpose', 'MOMENT_IMAGE');
+  const res = await fetch(BASE + '/api/v1/files/upload', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: form
+  });
+  const json = await res.json().catch(() => null);
+  if (json?.code !== 0) throw new Error('upload image failed: ' + JSON.stringify(json));
+  return json.data.url;
+}
+
 async function befriend(a, b) {
   await api('POST', '/friends/requests', a.token, { toUserId: b.id, message: 'moment test' });
   const incoming = await api('GET', '/friends/requests', b.token);
@@ -44,9 +60,10 @@ const C = await register('mo_c_' + suffix);
 await befriend(A, B);
 
 try {
+  const imageUrl = await uploadMomentImage(A.token);
   const created = await api('POST', '/moments', A.token, {
     content: 'A 的第一条动态',
-    images: ['https://example.com/a.jpg'],
+    images: [imageUrl],
     visibility: 'FRIENDS'
   });
   check('发布动态成功', created.json?.code === 0, JSON.stringify(created.json?.message));

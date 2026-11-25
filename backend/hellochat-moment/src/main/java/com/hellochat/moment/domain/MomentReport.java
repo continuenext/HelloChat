@@ -15,6 +15,9 @@ public class MomentReport {
     private Long reporterId;
     private String reason;
     private Integer status;
+    private Long handledBy;
+    private LocalDateTime handledAt;
+    private String action;
     private LocalDateTime createdAt;
 
     public Long getId() {
@@ -55,6 +58,30 @@ public class MomentReport {
 
     public void setStatus(Integer status) {
         this.status = status;
+    }
+
+    public Long getHandledBy() {
+        return handledBy;
+    }
+
+    public void setHandledBy(Long handledBy) {
+        this.handledBy = handledBy;
+    }
+
+    public LocalDateTime getHandledAt() {
+        return handledAt;
+    }
+
+    public void setHandledAt(LocalDateTime handledAt) {
+        this.handledAt = handledAt;
+    }
+
+    public String getAction() {
+        return action;
+    }
+
+    public void setAction(String action) {
+        this.action = action;
     }
 
     public LocalDateTime getCreatedAt() {

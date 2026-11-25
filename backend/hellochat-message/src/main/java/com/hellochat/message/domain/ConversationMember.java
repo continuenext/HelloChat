@@ -18,6 +18,7 @@ public class ConversationMember {
     private Long conversationId;
     private Long userId;
     private Long lastReadSeq;
+    private LocalDateTime deletedAt;
     private String role;
     private LocalDateTime muteUntil;
     private LocalDateTime createdAt;
@@ -53,6 +54,14 @@ public class ConversationMember {
 
     public void setLastReadSeq(Long lastReadSeq) {
         this.lastReadSeq = lastReadSeq;
+    }
+
+    public LocalDateTime getDeletedAt() {
+        return deletedAt;
+    }
+
+    public void setDeletedAt(LocalDateTime deletedAt) {
+        this.deletedAt = deletedAt;
     }
 
     public String getRole() {

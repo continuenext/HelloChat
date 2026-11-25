@@ -11,6 +11,7 @@ public record GroupDetailResponse(
         String notice,
         String joinMode,
         boolean muteAll,
+        int maxMembers,
         String myMuteUntil,
         long memberCount,
         String myRole,

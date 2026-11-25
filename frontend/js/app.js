@@ -240,6 +240,7 @@
 
   const server = { me: null, conversations: [], friends: [], requests: [], blacklist: [], groups: [] };
   const messageCache = new Map();
+  const historyCursors = new Map();
   const groupCache = new Map();
   const loadingConversations = new Set();
   let notifyUnread = 0;
@@ -260,6 +261,11 @@
   let momentDraft = '';
   let momentImageUrls = [];
   let momentUploading = false;
+  let momentVisibility = 'FRIENDS';
+  let momentAudienceIds = new Set();
+  let momentSearchQuery = '';
+  let momentSearchResults = [];
+  let momentSearchActive = false;
   let callTimer = null;
   let callTimeout = null;
   let wsClient = null;
@@ -378,7 +384,9 @@
     wsStatus = 'offline';
     wsEverConnected = false;
     messageCache.clear();
+    historyCursors.clear();
     groupCache.clear();
+    stopPresencePolling();
     resetMessageSelection();
     notifyUnread = 0;
     notifications = [];
@@ -387,6 +395,11 @@
     momentDraft = '';
     momentImageUrls = [];
     momentUploading = false;
+    momentVisibility = 'FRIENDS';
+    momentAudienceIds = new Set();
+    momentSearchActive = false;
+    momentSearchResults = [];
+    momentSearchQuery = '';
     mobileContentOpen = false;
     state.loggedIn = false;
     state.chats = [];
@@ -525,6 +538,7 @@
         username: member.username || '',
         role: member.role || 'MEMBER',
         muteUntil: member.muteUntil || null,
+        avatarUrl: member.avatarUrl || '',
         emoji: firstChar(name),
         color: colorFor(member.userId),
         signature: ''
@@ -579,12 +593,14 @@
         peerId: '',
         emoji: '👥',
         color: colorFor(convId),
+        avatarUrl: (cachedGroup && cachedGroup.avatarUrl) || '',
         online: false,
         unread: Number(conversation.unreadCount || 0),
         lastTime: formatListTime(conversation.updatedAt),
         lastSeq: Number(conversation.lastSeq || 0),
         serverPreview: lastMessagePreview(conversation.lastMessage),
         messages: messageCache.get(convId) || [],
+        nextBeforeSeq: historyCursors.get(convId) || null,
         memberCount: Number((cachedGroup && cachedGroup.memberCount) || conversation.memberCount || 0),
         myRole: cachedGroup ? cachedGroup.myRole : null,
         groupId: cachedGroup ? String(cachedGroup.id) : '',
@@ -615,6 +631,7 @@
       lastSeq: Number(conversation.lastSeq || 0),
       serverPreview: lastMessagePreview(conversation.lastMessage),
       messages: messageCache.get(convId) || [],
+      nextBeforeSeq: historyCursors.get(convId) || null,
       memberCount: 2
     };
   }
@@ -647,6 +664,7 @@
     if (!state.chats.some((chat) => chat.id === state.activeChat)) {
       state.activeChat = serverChats.length ? serverChats[0].id : 'c_ai';
     }
+    applyPresenceToChats();
   }
 
   function applyMe(me) {
@@ -658,7 +676,8 @@
       emoji: local.meEmoji || firstChar(name),
       color: ME_COLOR,
       signature: me.signature || '',
-      role: me.role || 'USER'
+      role: me.role || 'USER',
+      presenceMode: me.presenceMode === 'BUSY' ? 'BUSY' : 'ONLINE'
     };
   }
 
@@ -692,9 +711,15 @@
           id: String(friend.userId), name, username: friend.username,
           emoji: firstChar(name), color: colorFor(friend.userId),
           signature: friend.signature || '', remark: friend.remark || '',
-          online: false, server: true
+          starred: Boolean(friend.starred),
+          presence: friend.presence || 'OFFLINE',
+          tags: friend.tags || [],
+          avatarUrl: friend.avatarUrl || '',
+          online: friend.presence === 'ONLINE' || friend.presence === 'BUSY',
+          server: true
         };
       });
+      applyPresenceToChats();
       state.contacts.requests = server.requests.map((request) => {
         const from = request.fromUser || {};
         const name = from.nickname || from.username || '用户';
@@ -710,6 +735,7 @@
         name: group.name,
         memberCount: Number(group.memberCount || 0),
         myRole: group.myRole,
+        avatarUrl: group.avatarUrl || '',
         emoji: '👥',
         color: colorFor(group.conversationId)
       }));
@@ -725,6 +751,49 @@
       handleLoadError(e);
       throw e;
     }
+  }
+
+  function applyPresenceToChats() {
+    const byId = new Map(state.contacts.friends.map((friend) => [String(friend.id), friend]));
+    for (const chat of state.chats) {
+      if (chat.type !== 'friend' || !chat.peerId) continue;
+      const friend = byId.get(String(chat.peerId));
+      if (!friend) continue;
+      chat.presence = friend.presence;
+      chat.avatarUrl = friend.avatarUrl || '';
+      chat.online = friend.presence === 'ONLINE' || friend.presence === 'BUSY';
+      if (friend.remark || friend.name) chat.name = friend.remark || friend.name;
+    }
+  }
+
+  let presenceTimer = null;
+  function startPresencePolling() {
+    if (presenceTimer) clearInterval(presenceTimer);
+    presenceTimer = setInterval(() => {
+      if (!state.loggedIn || document.hidden) return;
+      refreshContacts()
+        .then(() => {
+          renderListContent();
+          if (view === 'contacts') render();
+        })
+        .catch(() => {});
+    }, 60000);
+  }
+
+  function stopPresencePolling() {
+    if (presenceTimer) clearInterval(presenceTimer);
+    presenceTimer = null;
+  }
+
+  function handlePresence(frame) {
+    const userId = String(frame.userId || '');
+    const friend = state.contacts.friends.find((item) => String(item.id) === userId);
+    if (!friend) return;
+    friend.presence = frame.presence || 'OFFLINE';
+    friend.online = friend.presence === 'ONLINE' || friend.presence === 'BUSY';
+    applyPresenceToChats();
+    renderListContent();
+    if (view === 'contacts') render();
   }
 
   async function refreshWallet() {
@@ -778,7 +847,9 @@
     chat.ownerId = detail.ownerId == null ? '' : String(detail.ownerId);
     chat.joinMode = detail.joinMode || 'FREE';
     chat.muteAll = Boolean(detail.muteAll);
+    chat.maxMembers = Number(detail.maxMembers || 100);
     chat.myMuteUntil = detail.myMuteUntil || null;
+    chat.avatarUrl = detail.avatarUrl || '';
     chat.members = mapGroupMembers(detail.members);
   }
 
@@ -867,6 +938,7 @@
         .catch(() => {});
     }
     if (frame.notifyType === 'GROUP_INVITE' || frame.notifyType === 'GROUP_REMOVED'
+        || frame.notifyType === 'GROUP_DISSOLVED'
         || frame.notifyType === 'GROUP_JOIN_APPROVED' || frame.notifyType === 'GROUP_JOINED') {
       Promise.all([refreshContacts(), refreshConversations()])
         .then(() => softRender())
@@ -891,6 +963,7 @@
     try {
       const cached = chat.messages || [];
       let lastSeq = cached.reduce((max, message) => Math.max(max, Number(message.seq) || 0), 0);
+      let cursorMax = lastSeq;
       let incoming = [];
 
       if (lastSeq > 0) {
@@ -900,6 +973,9 @@
             '/conversations/' + chat.serverId + '/sync?afterSeq=' + cursor + '&limit=200');
           const messages = (data.messages || []).map(mapServerMessage);
           incoming = incoming.concat(messages);
+          if (Number(data.nextAfterSeq)) {
+            cursorMax = Math.max(cursorMax, Number(data.nextAfterSeq));
+          }
           if (!data.hasMore || !data.nextAfterSeq) break;
           cursor = Number(data.nextAfterSeq);
         }
@@ -907,6 +983,9 @@
         const data = await window.HCApi.request(
           '/conversations/' + chat.serverId + '/messages?limit=50');
         incoming = (data.messages || []).map(mapServerMessage);
+        chat.nextBeforeSeq = data.nextBeforeSeq == null ? null : String(data.nextBeforeSeq);
+        if (chat.nextBeforeSeq) historyCursors.set(chat.serverId, chat.nextBeforeSeq);
+        else historyCursors.delete(chat.serverId);
       }
 
       if (incoming.length) {
@@ -923,6 +1002,7 @@
 
       chat.lastSeq = Math.max(
         chat.lastSeq || 0,
+        cursorMax,
         chat.messages.reduce((max, message) => Math.max(max, Number(message.seq) || 0), 0));
 
       // 刷新后从服务端恢复“我是否已领取”，避免红包卡片重新显示为可领取
@@ -1051,6 +1131,15 @@
         break;
       case 'RECALL':
         handleRecall(frame);
+        break;
+      case 'MESSAGE_DELETE':
+        handleMessagesDeleted(frame);
+        break;
+      case 'CONVERSATION_DELETE':
+        handleConversationDeleted(frame);
+        break;
+      case 'PRESENCE':
+        handlePresence(frame);
         break;
       case 'ERROR':
         handleWsError(frame);
@@ -1193,6 +1282,41 @@
     renderListContent();
   }
 
+  function handleMessagesDeleted(frame) {
+    const chat = state.chats.find((item) => item.serverId === String(frame.conversationId));
+    if (!chat) return;
+    const ids = new Set((frame.messageIds || []).map((id) => String(id)));
+    for (const id of ids) markMessageDeleted(chat, { serverMsgId: id });
+    chat.messages = (chat.messages || []).filter((message) => !ids.has(String(message.serverMsgId)));
+    messageCache.set(chat.serverId, chat.messages);
+    refreshLocalChatPreview(chat);
+    if (isActiveChat(chat.id)) refreshMessages();
+    renderListContent();
+  }
+
+  function removeChatLocally(chatId) {
+    const chat = findChatById(chatId);
+    if (!chat) return;
+    if (chat.serverId) {
+      messageCache.delete(chat.serverId);
+      historyCursors.delete(chat.serverId);
+    }
+    state.chats = state.chats.filter((item) => item.id !== chat.id);
+    if (state.activeChat === chat.id) {
+      state.activeChat = state.chats.length ? state.chats[0].id : '';
+    }
+    detailOpen = false;
+    mobileContentOpen = false;
+  }
+
+  function handleConversationDeleted(frame) {
+    const chat = state.chats.find((item) => item.serverId === String(frame.conversationId));
+    if (!chat) return;
+    removeChatLocally(chat.id);
+    resetMessageSelection();
+    render();
+  }
+
   function handleWsError(frame) {
     if (frame.clientMsgId) {
       const chat = state.chats.find((item) =>
@@ -1237,6 +1361,7 @@
     handlePendingInvite().catch(() => {});
     refreshWallet().catch(() => {});
     connectWs();
+    startPresencePolling();
     refreshNotificationCount().catch(() => {});
     syncAll().catch((e) => {
       if (window.HCApi.isAuthError(e)) onAuthLost();
@@ -1467,7 +1592,7 @@
     } else {
       html += groups.map((group) =>
         '<div class="chat-item" data-action="open-group" data-conversation="' + group.conversationId + '">' +
-          avatarHtml({ emoji: '👥', color: group.color }) +
+          avatarHtml({ emoji: '👥', color: group.color, avatarUrl: group.avatarUrl }) +
           '<div class="chat-main"><div class="chat-row"><span class="chat-name">' + esc(group.name) + '</span>' +
           '<span class="chat-time">' + group.memberCount + ' 人</span></div>' +
           '<div class="chat-row"><span class="chat-preview">' +
@@ -1483,9 +1608,12 @@
         const black = state.blacklist.includes(String(friend.id));
         return '<div class="chat-item ' + (friend.id === selectedContactId ? 'active' : '') + '" data-action="open-contact" data-friend="' + friend.id + '">' +
           avatarHtml(friend) +
-          '<div class="chat-main"><div class="chat-row"><span class="chat-name">' + esc(friend.name) +
+          '<div class="chat-main"><div class="chat-row"><span class="chat-name">' +
+            (friend.starred ? '★ ' : '') + esc(friend.name) +
             (black ? ' <span class="tag red" style="margin-left:4px">黑名单</span>' : '') + '</span></div>' +
-          '<div class="chat-row"><span class="chat-preview">' + esc(friend.signature || '@' + friend.username) + '</span></div></div></div>';
+          '<div class="chat-row"><span class="chat-preview">' +
+            esc(presenceLabel(friend.presence) + ' · ' + (friend.signature || '@' + friend.username)) +
+          '</span></div></div></div>';
       }).join('');
     }
     box.innerHTML = html;
@@ -1521,8 +1649,12 @@
   function subtitleOf(chat) {
     if (!chat) return '';
     if (chat.type === 'ai') return 'AI 助手 · MCP / 知识库 / Skills 演示';
-    if (chat.type === 'group') return (chat.memberCount || (chat.members ? chat.members.length : 0)) + ' 位成员';
-    return chat.username ? '@' + chat.username : 'HelloChat 用户';
+    if (chat.type === 'group') {
+      return (chat.memberCount || (chat.members ? chat.members.length : 0)) +
+        ' / ' + Number(chat.maxMembers || 100) + ' 位成员';
+    }
+    const status = presenceLabel(chat.presence);
+    return status + ' · ' + (chat.username ? '@' + chat.username : 'HelloChat 用户');
   }
 
   function composerQuoteHtml(chat) {
@@ -1626,7 +1758,12 @@
       const sb = b.seq == null ? Number.MAX_SAFE_INTEGER : Number(b.seq);
       return sa - sb;
     });
-    return list.map((message) => messageHtml(chat, message)).join('');
+    const older = chat.server && chat.nextBeforeSeq
+      ? '<div class="load-older-messages"><button type="button" class="btn-soft" ' +
+        'data-action="load-older-messages"' + (chat.loadingOlder ? ' disabled' : '') + '>' +
+        (chat.loadingOlder ? '加载中…' : '加载更早消息') + '</button></div>'
+      : '';
+    return older + list.map((message) => messageHtml(chat, message)).join('');
   }
 
   function senderEntity(chat, message) {
@@ -1787,8 +1924,20 @@
   function avatarHtml(entity, cls = '', online = false) {
     const color = (entity && entity.color) || GRADS[0];
     const emoji = (entity && entity.emoji) || firstChar(entity && entity.name);
+    const presence = entity && entity.presence;
+    const isOnline = Boolean(online || presence === 'ONLINE' || presence === 'BUSY');
+    const busy = presence === 'BUSY';
+    const image = entity && entity.avatarUrl
+      ? '<img src="' + esc(entity.avatarUrl) + '" alt="">' : esc(emoji);
     return '<div class="avatar ' + cls + '" style="background:' + color + '">' +
-      esc(emoji) + (online ? '<span class="online-dot"></span>' : '') + '</div>';
+      image + (isOnline ? '<span class="online-dot' + (busy ? ' busy' : '') + '"></span>' : '') +
+      '</div>';
+  }
+
+  function presenceLabel(presence) {
+    if (presence === 'ONLINE') return '在线';
+    if (presence === 'BUSY') return '忙碌';
+    return '离线';
   }
 
   function contactsViewHtml() {
@@ -1815,14 +1964,18 @@
         '<div class="contact-name">' + esc(friend.name) + '</div>' +
         '<div class="contact-id">HelloChat ID: ' + esc(friend.id) + (friend.username ? ' · @' + esc(friend.username) : '') + '</div>' +
         '<div class="contact-sig">' + esc(friend.signature || '这个人很懒，什么都没写') + '</div>' +
-        '<div style="display:flex;gap:6px;margin-top:2px">' +
-          '<span class="tag">HelloChat 用户</span>' +
+        '<div style="display:flex;gap:6px;margin-top:2px;flex-wrap:wrap;justify-content:center">' +
+          '<span class="tag ' + (friend.presence === 'OFFLINE' ? 'gray' : '') + '">' +
+            esc(presenceLabel(friend.presence)) + '</span>' +
+          (friend.starred ? '<span class="tag">★ 星标好友</span>' : '') +
           (black ? '<span class="tag red">已加入黑名单</span>' : '') +
+          (friend.tags || []).map((tag) => '<span class="tag gray">' + esc(tag.name) + '</span>').join('') +
         '</div>' +
         '<div class="contact-actions">' +
           '<button class="btn-primary" data-action="chat-with-contact" data-friend="' + friend.id + '">发消息</button>' +
-          '<button class="btn-soft" data-action="call-friend" data-friend="' + friend.id + '" data-mode="voice">语音通话</button>' +
-          '<button class="btn-soft" data-action="call-friend" data-friend="' + friend.id + '" data-mode="video">视频通话</button>' +
+          '<button class="btn-soft" data-action="toggle-friend-star" data-friend="' + friend.id + '">' +
+            (friend.starred ? '取消星标' : '设为星标') + '</button>' +
+          '<button class="btn-soft" data-action="manage-friend-tags" data-friend="' + friend.id + '">分组/标签</button>' +
         '</div>' +
       '</div>' +
       '<div class="setting-card">' +
@@ -1901,16 +2054,18 @@
   }
 
   function momentsViewHtml() {
-    const feed = !momentsLoaded
+    const list = momentSearchActive ? momentSearchResults : state.moments;
+    const feed = (!momentSearchActive && !momentsLoaded)
       ? '<div class="empty" style="padding:28px">加载中…</div>'
-      : momentsLoadError
+      : (!momentSearchActive && momentsLoadError)
         ? '<div class="empty" style="padding:36px"><div class="empty-icon">⚠️</div>朋友圈加载失败' +
           '<div style="margin-top:8px;color:var(--muted);font-size:12px">' + esc(momentsLoadError) + '</div>' +
           '<button class="btn-soft" data-action="reload-moments" style="margin-top:12px">重新加载</button></div>'
-        : (state.moments.length
-            ? state.moments.map(momentCardHtml).join('')
-            : '<div class="empty" style="padding:36px"><div class="empty-icon">🌤️</div>还没有动态，发布第一条吧</div>');
-    const loadMore = momentsCursor
+        : (list.length
+            ? list.map(momentCardHtml).join('')
+            : '<div class="empty" style="padding:36px"><div class="empty-icon">🌤️</div>' +
+              (momentSearchActive ? '没有找到相关动态' : '还没有动态，发布第一条吧') + '</div>');
+    const loadMore = !momentSearchActive && momentsCursor
       ? '<div style="text-align:center;padding:12px"><button class="btn-soft" data-action="load-more-moments">加载更多</button></div>'
       : '';
     const imagePreviews = momentImageUrls.length
@@ -1924,6 +2079,11 @@
         '<div class="who-sub">好友动态 · 真实数据</div></div></div>' +
         '<div class="chat-actions"><button class="icon-btn" data-action="scroll-publish" title="发布"><svg><use href="#i-edit"/></svg></button></div></header>' +
       '<div class="moments-scroll"><div class="moments-inner">' +
+        '<form class="moment-search-form" id="momentSearchForm">' +
+          '<input name="q" maxlength="100" value="' + esc(momentSearchQuery) + '" placeholder="搜索朋友圈内容">' +
+          '<button class="btn-soft" type="submit">搜索</button>' +
+          (momentSearchActive ? '<button class="btn-soft" type="button" data-action="clear-moment-search">清除</button>' : '') +
+        '</form>' +
         '<form class="publish-card" id="momentForm">' + avatarHtml(state.me, 'sm') +
           '<div class="publish-body"><textarea id="momentInput" placeholder="这一刻的想法…"></textarea>' +
             imagePreviews +
@@ -1931,10 +2091,21 @@
               '<label class="btn-soft sm" for="momentImageInput">添加图片</label>' +
               '<input id="momentImageInput" class="hidden" type="file" accept=".jpg,.jpeg,.png,.webp,.gif" multiple>' +
               '<select id="momentVisibility" style="border:1px solid var(--line);background:var(--panel-2);color:var(--text);border-radius:9px;padding:6px 8px;font-size:12px">' +
-                '<option value="FRIENDS">好友可见</option><option value="PUBLIC">公开</option><option value="PRIVATE">仅自己</option>' +
+                '<option value="FRIENDS"' + (momentVisibility === 'FRIENDS' ? ' selected' : '') + '>好友可见</option>' +
+                '<option value="PUBLIC"' + (momentVisibility === 'PUBLIC' ? ' selected' : '') + '>公开</option>' +
+                '<option value="PRIVATE"' + (momentVisibility === 'PRIVATE' ? ' selected' : '') + '>仅自己</option>' +
+                '<option value="PARTIAL"' + (momentVisibility === 'PARTIAL' ? ' selected' : '') + '>部分好友可见</option>' +
               '</select>' +
               '<span class="publish-hint">' + (momentUploading ? '图片上传中…' : '最多 9 张 · 单张 5MB') + '</span>' +
-              '<button class="btn-primary sm" type="submit"' + (momentUploading ? ' disabled' : '') + '>发布</button></div></div>' +
+              '<button class="btn-primary sm" type="submit"' + (momentUploading ? ' disabled' : '') + '>发布</button></div>' +
+            '<div id="momentPartialAudience" class="moment-audience' +
+              (momentVisibility === 'PARTIAL' ? '' : ' hidden') + '">' +
+              (state.contacts.friends.length ? state.contacts.friends.map((friend) =>
+                '<label class="check-row"><input type="checkbox" name="momentAudience" value="' +
+                  friend.id + '"' + (momentAudienceIds.has(String(friend.id)) ? ' checked' : '') +
+                  '><span class="name">' + esc(friend.name) + '</span></label>').join('')
+                : '<div class="kb-hint">还没有好友，无法选择部分可见</div>') +
+            '</div></div>' +
         '</form>' +
         feed + loadMore +
       '</div></div></div>';
@@ -2483,6 +2654,32 @@
             '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
           '</div></div>' +
 
+        '<div class="setting-card"><h4>在线状态</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">当前状态</div>' +
+            '<div class="setting-sub">' + (state.me.presenceMode === 'BUSY' ? '忙碌：好友会看到忙碌标识' : '在线：正常接收消息和提醒') + '</div></div>' +
+            '<button class="btn-soft" data-action="toggle-presence-mode">' +
+              (state.me.presenceMode === 'BUSY' ? '切换为在线' : '切换为忙碌') + '</button></div>' +
+        '</div>' +
+
+        '<div class="setting-card"><h4>登录设备</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">设备与登录会话</div>' +
+            '<div class="setting-sub">查看当前账号登录的设备，可让其他设备下线</div></div>' +
+            '<button class="btn-soft" data-action="open-sessions">管理</button></div>' +
+        '</div>' +
+
+        (state.me.role === 'ADMIN'
+          ? '<div class="setting-card"><h4>内容审核</h4>' +
+            '<div class="setting-row"><div><div class="setting-label">朋友圈举报</div>' +
+              '<div class="setting-sub">处理用户举报，可忽略或删除违规动态</div></div>' +
+              '<button class="btn-soft" data-action="open-moment-reports">审核</button></div></div>'
+          : '') +
+
+        '<div class="setting-card"><h4>消息</h4>' +
+          '<div class="setting-row"><div><div class="setting-label">消息收藏</div>' +
+            '<div class="setting-sub">查看收藏的文字、图片和文件消息</div></div>' +
+            '<button class="btn-soft" data-action="open-favorites">查看</button></div>' +
+        '</div>' +
+
         '<div class="setting-card"><h4>钱包</h4>' +
           '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
             '<div class="setting-sub">演示钱包，用于红包收发测试</div></div>' +
@@ -2573,6 +2770,8 @@
             actions += '<button class="btn-soft" data-action="group-set-role" data-user-id="' + member.id +
               '" data-role="' + (member.role === 'ADMIN' ? 'MEMBER' : 'ADMIN') + '">' +
               (member.role === 'ADMIN' ? '取消管理员' : '设为管理员') + '</button>';
+            actions += '<button class="btn-soft" data-action="group-transfer-owner" data-user-id="' +
+              member.id + '">转让群主</button>';
           }
           if (member.role === 'MEMBER') {
             actions += memberMuted
@@ -2591,13 +2790,18 @@
 
       panel.innerHTML =
         '<div class="detail-head"><span>群聊信息</span>' + closeButton + '</div>' +
-        '<div class="detail-profile">' + avatarHtml({ emoji: '👥', color: chat.color }, 'lg') +
+        '<div class="detail-profile">' + avatarHtml({ emoji: '👥', color: chat.color, avatarUrl: chat.avatarUrl }, 'lg') +
           '<div class="detail-name">' + esc(chat.name) + '</div>' +
-          '<div class="detail-id">' + (chat.memberCount || members.length) + ' 位成员</div>' +
+          '<div class="detail-id">' + (chat.memberCount || members.length) + ' / ' +
+            Number(chat.maxMembers || 100) + ' 位成员</div>' +
           '<span class="tag">' + groupRoleName(myRole) + '</span>' +
           (muteAll ? '<span class="tag red">全员禁言</span>' : '') + '</div>' +
         '<div class="detail-card"><h4>群公告</h4><p>' + esc(chat.notice || '暂无群公告') + '</p></div>' +
-        (canManage ? '<button class="btn-soft" data-action="group-edit-notice">编辑群公告</button>' : '') +
+        (canManage ? '<div class="detail-actions"><div class="row">' +
+          '<button class="btn-soft" data-action="group-edit-notice">编辑群公告</button>' +
+          '<button class="btn-soft" data-action="group-edit-avatar">修改群头像</button>' +
+          (myRole === 'OWNER' ? '<button class="btn-soft" data-action="group-edit-max">成员上限</button>' : '') +
+        '</div></div>' : '') +
         '<div class="detail-card"><h4>群设置</h4>' +
           '<div class="setting-row"><div><div class="setting-label">入群审批</div>' +
             '<div class="setting-sub">' + (joinMode === 'APPROVAL' ? '申请后需管理员通过' : '通过邀请链接可直接加入') + '</div></div>' +
@@ -2618,8 +2822,12 @@
         '<div class="detail-card"><h4>群成员</h4>' +
           (memberRows || '<div class="empty" style="padding:14px">加载中…</div>') + '</div>' +
         (canManage ? '<button class="btn-soft" data-action="group-add-members">邀请成员</button>' : '') +
-        '<button class="btn-soft danger" data-action="group-leave">' +
-          (myRole === 'OWNER' ? '群主暂不能退群' : '退出群聊') + '</button>';
+        '<div class="detail-actions"><div class="row">' +
+          '<button class="btn-soft danger" data-action="delete-conversation">删除会话</button>' +
+          '<button class="btn-soft danger" data-action="group-leave">' +
+          (myRole === 'OWNER' ? '请先转让群主' : '退出群聊') + '</button>' +
+          (myRole === 'OWNER' ? '<button class="btn-soft danger" data-action="group-dissolve">解散群聊</button>' : '') +
+        '</div></div>';
       return;
     }
 
@@ -2647,7 +2855,8 @@
       '<div class="detail-actions">' +
         '<div class="row"><button class="btn-soft" data-action="set-remark" data-friend="' + friend.id + '">设置备注</button>' +
         '<button class="btn-soft danger" data-action="blacklist-contact" data-friend="' + friend.id + '">' + (black ? '移出黑名单' : '加入黑名单') + '</button></div>' +
-        '<button class="btn-soft danger" data-action="delete-friend" data-friend="' + friend.id + '">删除好友</button>' +
+        '<div class="row"><button class="btn-soft danger" data-action="delete-conversation">删除会话</button>' +
+        '<button class="btn-soft danger" data-action="delete-friend" data-friend="' + friend.id + '">删除好友</button></div>' +
       '</div>';
   }
 
@@ -2658,6 +2867,43 @@
     if (!chat || !box) return;
     box.innerHTML = messagesHtml(chat);
     box.scrollTop = box.scrollHeight;
+  }
+
+  function refreshMessagesPreservePosition() {
+    const chat = activeChat();
+    const box = $('#messages');
+    if (!chat || !box) return;
+    const previousHeight = box.scrollHeight;
+    const previousTop = box.scrollTop;
+    box.innerHTML = messagesHtml(chat);
+    box.scrollTop = Math.max(0, previousTop + box.scrollHeight - previousHeight);
+    if (messageSelection.active) syncMessageSelectionUi();
+  }
+
+  async function loadOlderMessages() {
+    const chat = activeChat();
+    if (!chat || !chat.server || !chat.nextBeforeSeq || chat.loadingOlder) return;
+    chat.loadingOlder = true;
+    refreshMessagesPreservePosition();
+    try {
+      const data = await window.HCApi.request(
+        '/conversations/' + chat.serverId + '/messages?beforeSeq=' +
+        encodeURIComponent(chat.nextBeforeSeq) + '&limit=50');
+      const older = (data.messages || []).map(mapServerMessage);
+      if (older.length) {
+        chat.messages = filterDeletedMessages(chat, mergeMessages(chat.messages || [], older));
+        messageCache.set(chat.serverId, chat.messages);
+      }
+      chat.nextBeforeSeq = data.nextBeforeSeq == null ? null : String(data.nextBeforeSeq);
+      if (chat.nextBeforeSeq) historyCursors.set(chat.serverId, chat.nextBeforeSeq);
+      else historyCursors.delete(chat.serverId);
+      chat.loadingOlder = false;
+      refreshMessagesPreservePosition();
+    } catch (e) {
+      chat.loadingOlder = false;
+      refreshMessagesPreservePosition();
+      handleLoadError(e);
+    }
   }
 
   function findChatById(chatId) {
@@ -2757,6 +3003,10 @@
     }
     if (messageCopyText(message)) {
       actions.push(messageActionButton('copy-message', '📋', '复制', chat, key));
+    }
+    if (chat.server && message.serverMsgId && !message.recalled
+        && message.type !== 'redpacket') {
+      actions.push(messageActionButton('favorite-message', '⭐', '收藏', chat, key));
     }
     actions.push(messageActionButton('delete-message', '🗑️', '删除', chat, key, 'danger'));
     actions.push(messageActionButton('message-multi-select', '☑️', '多选', chat, key));
@@ -2879,16 +3129,113 @@
     refreshLocalChatPreview(chat);
   }
 
-  function deleteMessage(chatId, messageId) {
+  async function persistServerDeletes(chat, messages) {
+    if (!chat || !chat.server || !chat.serverId) return;
+    const ids = messages
+      .filter((message) => message.serverMsgId)
+      .map((message) => String(message.serverMsgId));
+    if (!ids.length) return;
+    await window.HCApi.request('/conversations/' + chat.serverId + '/messages/delete', {
+      method: 'POST', body: { messageIds: ids }
+    });
+  }
+
+  async function deleteMessage(chatId, messageId) {
     const chat = findChatById(chatId);
     const message = chat && findMessageByKey(chat, messageId);
     if (!chat || !message) return;
-    if (!confirm('删除这条消息？仅影响当前设备的聊天记录')) return;
+    if (!confirm('删除这条消息？会同步到当前账号的所有设备，不影响对方')) return;
     closeModal();
-    deleteMessagesLocally(chat, [message]);
-    refreshMessages();
-    renderListContent();
-    toast('消息已删除');
+    try {
+      await persistServerDeletes(chat, [message]);
+      deleteMessagesLocally(chat, [message]);
+      refreshMessages();
+      renderListContent();
+      toast('消息已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteConversationForMe() {
+    const chat = activeChat();
+    if (!chat || !chat.server) {
+      toast('该会话不支持删除');
+      return;
+    }
+    if (!confirm('删除这个会话？会同步到当前账号的所有设备，以后有新消息会重新出现')) return;
+    try {
+      await window.HCApi.request('/conversations/' + chat.serverId, { method: 'DELETE' });
+      handleConversationDeleted({ conversationId: chat.serverId });
+      toast('会话已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function favoritePreview(favorite) {
+    if (favorite.messageType === 'IMAGE') {
+      try {
+        const image = JSON.parse(favorite.content || '{}');
+        if (image.url) {
+          return '<img class="favorite-thumb" src="' + esc(image.url) +
+            '" alt="图片" data-action="preview-image" data-url="' + esc(image.url) + '">';
+        }
+      } catch (e) { /* ignore */ }
+      return '<span class="favorite-text">[图片]</span>';
+    }
+    if (favorite.messageType === 'FILE') {
+      try {
+        const file = JSON.parse(favorite.content || '{}');
+        return '<span class="favorite-text">[文件] ' + esc(file.fileName || '') + '</span>';
+      } catch (e) { /* ignore */ }
+      return '<span class="favorite-text">[文件]</span>';
+    }
+    return '<div class="favorite-text">' + esc(favorite.content || '') + '</div>';
+  }
+
+  async function openFavorites() {
+    try {
+      const favorites = await window.HCApi.request('/favorites?limit=100');
+      const rows = (favorites || []).length
+        ? favorites.map((favorite) =>
+            '<div class="favorite-row"><div class="favorite-main">' +
+              '<div class="favorite-meta">' + esc(favorite.senderName || '消息') + ' · ' +
+                esc(formatListTime(favorite.createdAt)) + '</div>' +
+              favoritePreview(favorite) +
+            '</div><button class="btn-soft danger" data-action="delete-favorite" data-id="' +
+              favorite.id + '">删除</button></div>').join('')
+        : '<div class="empty" style="padding:18px">还没有收藏消息</div>';
+      openModal('<h3>消息收藏</h3>' +
+        '<div class="favorite-list">' + rows + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteFavorite(favoriteId) {
+    try {
+      await window.HCApi.request('/favorites/' + favoriteId, { method: 'DELETE' });
+      toast('收藏已删除');
+      await openFavorites();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function favoriteMessage(chatId, messageId) {
+    const chat = findChatById(chatId);
+    const message = chat && findMessageByKey(chat, messageId);
+    if (!chat || !message || !message.serverMsgId) return;
+    closeModal();
+    try {
+      await window.HCApi.request('/conversations/' + chat.serverId +
+        '/messages/' + message.serverMsgId + '/favorite', { method: 'POST' });
+      toast('已收藏');
+    } catch (e) {
+      handleLoadError(e);
+    }
   }
 
   async function copySelectedMessages() {
@@ -2902,19 +3249,25 @@
     toast(copied ? '已复制 ' + messages.length + ' 条消息' : '复制失败，请手动选择文本');
   }
 
-  function deleteSelectedMessages() {
+  async function deleteSelectedMessages() {
     const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
     const messages = selectedMessages();
     if (!chat || !messages.length) {
       toast('请先选择消息');
       return;
     }
-    if (!confirm('删除选中的 ' + messages.length + ' 条消息？仅影响当前设备的聊天记录')) return;
-    deleteMessagesLocally(chat, messages);
-    resetMessageSelection();
-    refreshMessages();
-    renderListContent();
-    toast('已删除 ' + messages.length + ' 条消息');
+    if (!confirm('删除选中的 ' + messages.length +
+        ' 条消息？会同步到当前账号的所有设备，不影响对方')) return;
+    try {
+      await persistServerDeletes(chat, messages);
+      deleteMessagesLocally(chat, messages);
+      resetMessageSelection();
+      refreshMessages();
+      renderListContent();
+      toast('已删除 ' + messages.length + ' 条消息');
+    } catch (e) {
+      handleLoadError(e);
+    }
   }
 
   function handleMessagePointerDown(event) {
@@ -3858,7 +4211,7 @@
     const chat = currentGroupChat();
     if (!chat) return;
     if (chat.myRole === 'OWNER') {
-      toast('群主暂不能退群（M3 支持转让）');
+      toast('请先转让群主后再退群');
       return;
     }
     if (!confirm('确定退出群聊「' + chat.name + '」吗？')) return;
@@ -3868,6 +4221,93 @@
       await Promise.all([refreshConversations(), refreshContacts()]);
       render();
       toast('已退出群聊');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function transferGroupOwner(userId) {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const member = (chat.members || []).find((item) => String(item.id) === String(userId));
+    if (!member) return;
+    if (!confirm('把群主转让给「' + member.name + '」？转让后你将成为管理员')) return;
+    try {
+      const detail = await window.HCApi.request('/groups/' + chat.groupId + '/owner', {
+        method: 'PATCH', body: { userId }
+      });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      renderListContent();
+      toast('群主已转让');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function dissolveGroup() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    if (!confirm('确定解散群聊「' + chat.name + '」？所有成员都会被移出，且无法恢复')) return;
+    try {
+      await window.HCApi.request('/groups/' + chat.groupId, { method: 'DELETE' });
+      detailOpen = false;
+      removeChatLocally(chat.id);
+      await Promise.all([refreshConversations(), refreshContacts()]);
+      render();
+      toast('群聊已解散');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function editGroupAvatar() {
+    const chat = currentGroupChat();
+    if (!chat) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.jpg,.jpeg,.png,.webp,.gif';
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const form = new FormData();
+      form.append('file', file);
+      form.append('purpose', 'AVATAR');
+      try {
+        const uploaded = await window.HCApi.request('/files/upload', {
+          method: 'POST', body: form
+        });
+        const detail = await window.HCApi.request('/groups/' + chat.groupId, {
+          method: 'PATCH', body: { avatarUrl: uploaded.url }
+        });
+        applyGroupDetailToChat(chat, detail);
+        renderDetail();
+        renderListContent();
+        toast('群头像已更新');
+      } catch (e) {
+        handleLoadError(e);
+      }
+    };
+    input.click();
+  }
+
+  async function editGroupMaxMembers() {
+    const chat = currentGroupChat();
+    if (!chat || chat.myRole !== 'OWNER') return;
+    const value = prompt('群成员上限（2-500）', String(chat.maxMembers || 100));
+    if (value === null) return;
+    const maxMembers = Number(value);
+    if (!Number.isInteger(maxMembers) || maxMembers < 2 || maxMembers > 500) {
+      toast('请输入 2-500 之间的整数');
+      return;
+    }
+    try {
+      const detail = await window.HCApi.request('/groups/' + chat.groupId, {
+        method: 'PATCH', body: { maxMembers }
+      });
+      applyGroupDetailToChat(chat, detail);
+      renderDetail();
+      toast('群成员上限已更新');
     } catch (e) {
       handleLoadError(e);
     }
@@ -4173,6 +4613,161 @@
     }
   }
 
+  async function setFriendRemark(friendId) {
+    const friend = state.contacts.friends.find((item) => String(item.id) === String(friendId));
+    if (!friend) return;
+    const value = prompt('设置好友备注（留空恢复昵称）', friend.remark || '');
+    if (value === null) return;
+    try {
+      await window.HCApi.request('/friends/' + friendId, {
+        method: 'PATCH', body: { remark: value.trim() }
+      });
+      await refreshContacts();
+      render();
+      toast('备注已更新');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function toggleFriendStar(friendId) {
+    const friend = state.contacts.friends.find((item) => String(item.id) === String(friendId));
+    if (!friend) return;
+    try {
+      await window.HCApi.request('/friends/' + friendId, {
+        method: 'PATCH', body: { starred: !friend.starred }
+      });
+      await refreshContacts();
+      render();
+      toast(friend.starred ? '已取消星标' : '已设为星标');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function manageFriendTags(friendId) {
+    const friend = state.contacts.friends.find((item) => String(item.id) === String(friendId));
+    if (!friend) return;
+    try {
+      const tags = await window.HCApi.request('/friend-tags');
+      const current = new Set((friend.tags || []).map((tag) => String(tag.id)));
+      const tagRows = (tags || []).length
+        ? tags.map((tag) =>
+            '<div class="friend-tag-row"><label class="check-row"><input type="checkbox" name="tag" value="' +
+              tag.id + '"' + (current.has(String(tag.id)) ? ' checked' : '') +
+              '><span class="name">' + esc(tag.name) + '</span></label>' +
+              '<button type="button" class="btn-soft danger sm" data-action="delete-friend-tag" data-tag="' +
+              tag.id + '" data-friend="' + friendId + '">删除</button></div>').join('')
+        : '<div class="kb-hint">还没有标签，先创建一个分类。</div>';
+      openModal('<h3>好友分组/标签 · ' + esc(friend.name) + '</h3>' +
+        '<form id="friendTagsForm" data-friend="' + friendId + '">' +
+          '<div class="check-list">' + tagRows + '</div>' +
+          '<div class="modal-actions">' +
+            '<button type="button" class="btn-soft" data-action="create-friend-tag" data-friend="' +
+              friendId + '">新建标签</button>' +
+            '<button type="button" class="btn-soft" data-action="modal-close">取消</button>' +
+            '<button type="submit" class="btn-primary">保存</button>' +
+          '</div>' +
+        '</form>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function createFriendTag(friendId) {
+    const value = prompt('新标签名称', '');
+    if (value === null) return;
+    const name = value.trim();
+    if (!name) {
+      toast('标签名称不能为空');
+      return;
+    }
+    try {
+      await window.HCApi.request('/friend-tags', { method: 'POST', body: { name } });
+      await manageFriendTags(friendId);
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteFriendTag(tagId, friendId) {
+    if (!confirm('删除这个标签？所有好友上的该标签都会移除')) return;
+    try {
+      await window.HCApi.request('/friend-tags/' + tagId, { method: 'DELETE' });
+      await refreshContacts();
+      await manageFriendTags(friendId);
+      toast('标签已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function submitFriendTags(form) {
+    const friendId = form.dataset.friend;
+    const tagIds = Array.from(form.querySelectorAll('input[name="tag"]:checked'))
+      .map((input) => input.value);
+    try {
+      await window.HCApi.request('/friends/' + friendId + '/tags', {
+        method: 'PUT', body: { tagIds }
+      });
+      closeModal();
+      await refreshContacts();
+      render();
+      toast('标签已保存');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function openSessions() {
+    try {
+      const sessions = await window.HCApi.request('/auth/sessions');
+      const rows = (sessions || []).length
+        ? sessions.map((session) =>
+            '<div class="favorite-row"><div class="favorite-main">' +
+              '<div class="favorite-meta">' + esc(session.deviceName || '未知设备') +
+                (session.current ? ' <span class="tag">当前设备</span>' : '') + '</div>' +
+              '<div class="favorite-text">' + esc(session.ip || '未知 IP') + ' · ' +
+                '最近活跃 ' + esc(formatListTime(session.lastSeenAt)) + '</div>' +
+            '</div>' +
+            (session.current ? '<span class="tag gray">当前</span>' :
+              '<button class="btn-soft danger" data-action="revoke-session" data-id="' +
+                esc(session.sessionId) + '">下线</button>') +
+            '</div>').join('')
+        : '<div class="empty" style="padding:18px">暂无登录设备</div>';
+      openModal('<h3>登录设备</h3><div class="favorite-list">' + rows + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function revokeSession(sessionId) {
+    if (!confirm('让这个设备下线？该设备需要重新登录')) return;
+    try {
+      await window.HCApi.request('/auth/sessions/' + encodeURIComponent(sessionId),
+        { method: 'DELETE' });
+      toast('设备已下线');
+      await openSessions();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function togglePresenceMode() {
+    const next = state.me.presenceMode === 'BUSY' ? 'ONLINE' : 'BUSY';
+    try {
+      const me = await window.HCApi.request('/presence', {
+        method: 'PATCH', body: { mode: next }
+      });
+      state.me.presenceMode = me.presenceMode || next;
+      if (view === 'settings') render();
+      toast(state.me.presenceMode === 'BUSY' ? '已切换为忙碌' : '已切换为在线');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   async function acceptRequest(requestId) {
     try {
       await window.HCApi.request('/friends/requests/' + requestId + '/accept', { method: 'POST' });
@@ -4406,18 +5001,96 @@
       toast('图片还在上传，请稍候');
       return;
     }
-    const visibilityElement = $('#momentVisibility');
-    const visibility = visibilityElement ? visibilityElement.value : 'FRIENDS';
+    const visibility = momentVisibility || 'FRIENDS';
+    if (visibility === 'PARTIAL' && !momentAudienceIds.size) {
+      toast('部分可见需要选择至少一位好友');
+      return;
+    }
     try {
       await window.HCApi.request('/moments', {
         method: 'POST',
-        body: { content: text, visibility, images: momentImageUrls.slice() }
+        body: {
+          content: text,
+          visibility,
+          images: momentImageUrls.slice(),
+          visibleUserIds: visibility === 'PARTIAL' ? Array.from(momentAudienceIds) : []
+        }
       });
       momentDraft = '';
       momentImageUrls = [];
+      momentAudienceIds = new Set();
+      momentVisibility = 'FRIENDS';
       await refreshMoments();
       render();
       toast('已发布到朋友圈');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function searchMoments(keyword) {
+    const query = String(keyword || '').trim();
+    if (!query) {
+      momentSearchActive = false;
+      momentSearchResults = [];
+      momentSearchQuery = '';
+      render();
+      return;
+    }
+    try {
+      const data = await window.HCApi.request('/moments/search?q=' +
+        encodeURIComponent(query) + '&limit=30');
+      momentSearchQuery = query;
+      momentSearchResults = (data.moments || []).map(mapMoment);
+      momentSearchActive = true;
+      render();
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function clearMomentSearch() {
+    momentSearchActive = false;
+    momentSearchResults = [];
+    momentSearchQuery = '';
+    render();
+  }
+
+  async function openMomentReports() {
+    try {
+      const reports = await window.HCApi.request('/moments/reports?status=0&limit=100');
+      const rows = (reports || []).length
+        ? reports.map((report) =>
+            '<div class="favorite-row"><div class="favorite-main">' +
+              '<div class="favorite-meta">举报人 ' +
+                esc((report.reporter && (report.reporter.nickname || report.reporter.username)) || '用户') +
+                ' · 作者 ' + esc((report.author && (report.author.nickname || report.author.username)) || '用户') +
+                ' · ' + esc(formatListTime(report.createdAt)) + '</div>' +
+              '<div class="favorite-text">' + esc(report.content || '[图片动态]') + '</div>' +
+              '<div class="kb-hint">原因：' + esc(report.reason || '') + '</div>' +
+            '</div><div class="member-actions">' +
+              '<button class="btn-soft" data-action="handle-moment-report" data-report="' + report.id +
+                '" data-decision="DISMISS">忽略</button>' +
+              '<button class="btn-soft danger" data-action="handle-moment-report" data-report="' + report.id +
+                '" data-decision="DELETE">删除动态</button>' +
+            '</div></div>').join('')
+        : '<div class="empty" style="padding:18px">暂无待处理举报</div>';
+      openModal('<h3>朋友圈举报审核</h3><div class="favorite-list">' + rows + '</div>' +
+        '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function handleMomentReport(reportId, decision) {
+    if (decision === 'DELETE' && !confirm('确认删除被举报的动态？')) return;
+    try {
+      await window.HCApi.request('/moments/reports/' + reportId + '/handle', {
+        method: 'POST', body: { action: decision }
+      });
+      toast(decision === 'DELETE' ? '动态已删除' : '举报已忽略');
+      await refreshMoments();
+      await openMomentReports();
     } catch (e) {
       handleLoadError(e);
     }
@@ -4441,8 +5114,14 @@
     }
   }
 
+  function findMomentById(id) {
+    return state.moments.find((item) => String(item.id) === String(id))
+      || momentSearchResults.find((item) => String(item.id) === String(id))
+      || null;
+  }
+
   async function toggleMomentLike(id) {
-    const moment = state.moments.find((item) => item.id === String(id));
+    const moment = findMomentById(id);
     if (!moment) return;
     try {
       const result = await window.HCApi.request('/moments/' + id + '/like', { method: 'POST' });
@@ -4598,7 +5277,7 @@
   }
 
   async function deleteMomentComment(momentId, commentId) {
-    const moment = state.moments.find((item) => String(item.id) === String(momentId));
+    const moment = findMomentById(momentId);
     const comment = moment && (moment.comments || []).find(
       (item) => String(item.id) === String(commentId));
     if (!comment) return;
@@ -4618,6 +5297,7 @@
     if (!confirm('确定删除这条朋友圈吗？')) return;
     try {
       await window.HCApi.request('/moments/' + id, { method: 'DELETE' });
+      momentSearchResults = momentSearchResults.filter((item) => String(item.id) !== String(id));
       await refreshMoments();
       toast('已删除');
     } catch (e) {
@@ -4780,6 +5460,9 @@
       case 'open-redpacket':
         openRedPacketModal();
         break;
+      case 'load-older-messages':
+        loadOlderMessages();
+        break;
       case 'message-actions':
         openMessageActions(element.dataset.chat, element.dataset.msg);
         break;
@@ -4800,6 +5483,18 @@
         break;
       case 'copy-message':
         copyMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'favorite-message':
+        favoriteMessage(element.dataset.chat, element.dataset.msg);
+        break;
+      case 'open-favorites':
+        openFavorites();
+        break;
+      case 'delete-favorite':
+        deleteFavorite(element.dataset.id);
+        break;
+      case 'delete-conversation':
+        deleteConversationForMe();
         break;
       case 'delete-message':
         deleteMessage(element.dataset.chat, element.dataset.msg);
@@ -4871,6 +5566,18 @@
       case 'group-edit-notice':
         editGroupNotice();
         break;
+      case 'group-edit-avatar':
+        editGroupAvatar();
+        break;
+      case 'group-edit-max':
+        editGroupMaxMembers();
+        break;
+      case 'group-transfer-owner':
+        transferGroupOwner(element.dataset.userId);
+        break;
+      case 'group-dissolve':
+        dissolveGroup();
+        break;
       case 'group-add-members':
         openAddGroupMembersModal();
         break;
@@ -4938,7 +5645,28 @@
         deleteFriend(element.dataset.friend);
         break;
       case 'set-remark':
-        toast('备注功能将在 M2 接入');
+        setFriendRemark(element.dataset.friend);
+        break;
+      case 'toggle-friend-star':
+        toggleFriendStar(element.dataset.friend);
+        break;
+      case 'manage-friend-tags':
+        manageFriendTags(element.dataset.friend);
+        break;
+      case 'create-friend-tag':
+        createFriendTag(element.dataset.friend);
+        break;
+      case 'delete-friend-tag':
+        deleteFriendTag(element.dataset.tag, element.dataset.friend);
+        break;
+      case 'toggle-presence-mode':
+        togglePresenceMode();
+        break;
+      case 'open-sessions':
+        openSessions();
+        break;
+      case 'revoke-session':
+        revokeSession(element.dataset.id);
         break;
       case 'like-moment':
         toggleMomentLike(element.dataset.moment);
@@ -4967,6 +5695,15 @@
         break;
       case 'load-more-moments':
         refreshMoments(true).catch((e) => handleLoadError(e));
+        break;
+      case 'clear-moment-search':
+        clearMomentSearch();
+        break;
+      case 'open-moment-reports':
+        openMomentReports();
+        break;
+      case 'handle-moment-report':
+        handleMomentReport(element.dataset.report, element.dataset.decision);
         break;
       case 'reload-moments':
         refreshMoments().catch((e) => handleLoadError(e));
@@ -5150,6 +5887,15 @@
       publishMoment();
       return;
     }
+    if (form.id === 'momentSearchForm') {
+      const query = new FormData(form).get('q');
+      searchMoments(query);
+      return;
+    }
+    if (form.id === 'friendTagsForm') {
+      submitFriendTags(form);
+      return;
+    }
     if (form.id === 'kbCreateForm') {
       createKnowledgeBase(form);
       return;
@@ -5197,6 +5943,18 @@
     const element = event.target;
     if (element && element.id === 'momentImageInput') {
       uploadMomentImages(element);
+      return;
+    }
+    if (element && element.id === 'momentVisibility') {
+      momentVisibility = element.value;
+      const audience = $('#momentPartialAudience');
+      if (audience) audience.classList.toggle('hidden', momentVisibility !== 'PARTIAL');
+      return;
+    }
+    if (element && element.name === 'momentAudience') {
+      const id = String(element.value);
+      if (element.checked) momentAudienceIds.add(id);
+      else momentAudienceIds.delete(id);
     }
   }
 

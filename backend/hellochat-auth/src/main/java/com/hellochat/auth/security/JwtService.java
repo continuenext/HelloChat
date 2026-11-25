@@ -38,17 +38,18 @@ public class JwtService {
     public record TokenPair(String accessToken, String refreshToken, long accessTtlSeconds) {
     }
 
-    public record ParsedToken(Long userId, String username, String jti, Instant expiresAt, String type) {
+    public record ParsedToken(Long userId, String username, String jti, Instant expiresAt,
+                              String type, String sessionId) {
     }
 
-    public TokenPair issue(Long userId, String username) {
+    public TokenPair issue(Long userId, String username, String sessionId) {
         Instant now = Instant.now();
         Instant accessExpiresAt = now.plusSeconds(properties.getAccessTtlSeconds());
         Instant refreshExpiresAt = now.plusSeconds(properties.getRefreshTtlSeconds());
         String accessToken = buildToken(userId, username, TYPE_ACCESS,
-                newJti(), now, accessExpiresAt);
+                newJti(), now, accessExpiresAt, sessionId);
         String refreshToken = buildToken(userId, username, TYPE_REFRESH,
-                newJti(), now, refreshExpiresAt);
+                newJti(), now, refreshExpiresAt, sessionId);
         return new TokenPair(accessToken, refreshToken, properties.getAccessTtlSeconds());
     }
 
@@ -84,7 +85,8 @@ public class JwtService {
                     claims.get("username", String.class),
                     claims.getId(),
                     claims.getExpiration().toInstant(),
-                    claims.get("type", String.class)
+                    claims.get("type", String.class),
+                    claims.get("sid", String.class)
             );
         } catch (ExpiredJwtException ex) {
             throw new BizException(ErrorCode.TOKEN_EXPIRED);
@@ -94,11 +96,12 @@ public class JwtService {
     }
 
     private String buildToken(Long userId, String username, String type, String jti,
-                              Instant issuedAt, Instant expiresAt) {
+                              Instant issuedAt, Instant expiresAt, String sessionId) {
         return Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .claim("type", type)
+                .claim("sid", sessionId)
                 .id(jti)
                 .issuer(properties.getIssuer())
                 .issuedAt(Date.from(issuedAt))

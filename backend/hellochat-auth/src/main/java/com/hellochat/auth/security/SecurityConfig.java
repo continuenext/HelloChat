@@ -1,5 +1,6 @@
 package com.hellochat.auth.security;
 
+import com.hellochat.auth.infrastructure.redis.DeviceSessionRegistry;
 import com.hellochat.auth.infrastructure.redis.TokenBlacklist;
 import jakarta.servlet.DispatcherType;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -27,15 +28,18 @@ public class SecurityConfig {
 
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
+    private final DeviceSessionRegistry deviceSessionRegistry;
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
 
     public SecurityConfig(JwtService jwtService,
                           TokenBlacklist tokenBlacklist,
+                          DeviceSessionRegistry deviceSessionRegistry,
                           RestAuthenticationEntryPoint authenticationEntryPoint,
                           RestAccessDeniedHandler accessDeniedHandler) {
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
+        this.deviceSessionRegistry = deviceSessionRegistry;
         this.authenticationEntryPoint = authenticationEntryPoint;
         this.accessDeniedHandler = accessDeniedHandler;
     }
@@ -47,7 +51,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(jwtService, tokenBlacklist);
+        JwtAuthenticationFilter jwtFilter = new JwtAuthenticationFilter(
+                jwtService, tokenBlacklist, deviceSessionRegistry);
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(Customizer.withDefaults())

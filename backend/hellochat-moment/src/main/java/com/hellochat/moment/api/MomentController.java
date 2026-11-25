@@ -7,8 +7,10 @@ import com.hellochat.common.security.UserPrincipal;
 import com.hellochat.moment.api.dto.CreateMomentCommentRequest;
 import com.hellochat.moment.api.dto.CreateMomentRequest;
 import com.hellochat.moment.api.dto.FeedResponse;
+import com.hellochat.moment.api.dto.HandleMomentReportRequest;
 import com.hellochat.moment.api.dto.LikeResponse;
 import com.hellochat.moment.api.dto.MomentCommentResponse;
+import com.hellochat.moment.api.dto.MomentReportResponse;
 import com.hellochat.moment.api.dto.MomentResponse;
 import com.hellochat.moment.api.dto.ReportMomentRequest;
 import com.hellochat.moment.application.MomentService;
@@ -22,6 +24,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/moments")
@@ -44,6 +48,32 @@ public class MomentController {
                                           @RequestParam(value = "beforeId", required = false) Long beforeId,
                                           @RequestParam(value = "limit", defaultValue = "20") int limit) {
         return ApiResponse.ok(momentService.feed(requireId(principal), beforeId, limit));
+    }
+
+    @GetMapping("/search")
+    public ApiResponse<FeedResponse> search(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam("q") String keyword,
+            @RequestParam(value = "beforeId", required = false) Long beforeId,
+            @RequestParam(value = "limit", defaultValue = "20") int limit) {
+        return ApiResponse.ok(momentService.search(requireId(principal), keyword, beforeId, limit));
+    }
+
+    @GetMapping("/reports")
+    public ApiResponse<List<MomentReportResponse>> reports(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "status", defaultValue = "0") int status,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        return ApiResponse.ok(momentService.listReports(requireId(principal), status, limit));
+    }
+
+    @PostMapping("/reports/{id}/handle")
+    public ApiResponse<Void> handleReport(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long reportId,
+            @Valid @RequestBody HandleMomentReportRequest request) {
+        momentService.handleReport(requireId(principal), reportId, request.action());
+        return ApiResponse.ok();
     }
 
     @DeleteMapping("/{id}")
