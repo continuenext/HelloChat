@@ -18,6 +18,8 @@ import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -26,6 +28,7 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 @Service
@@ -44,6 +47,7 @@ public class AiChatService {
     private final AiTools aiTools;
     private final AiMemoryStore memoryStore;
     private final McpToolCatalog mcpToolCatalog;
+    private final AiUsageService aiUsageService;
     private final ContentModerationService moderationService;
     private final RateLimitService rateLimitService;
     private final MeterRegistry meterRegistry;
@@ -58,6 +62,7 @@ public class AiChatService {
                          AiTools aiTools,
                          AiMemoryStore memoryStore,
                          McpToolCatalog mcpToolCatalog,
+                         AiUsageService aiUsageService,
                          ContentModerationService moderationService,
                          RateLimitService rateLimitService,
                          MeterRegistry meterRegistry,
@@ -70,6 +75,7 @@ public class AiChatService {
         this.aiTools = aiTools;
         this.memoryStore = memoryStore;
         this.mcpToolCatalog = mcpToolCatalog;
+        this.aiUsageService = aiUsageService;
         this.moderationService = moderationService;
         this.rateLimitService = rateLimitService;
         this.meterRegistry = meterRegistry;
@@ -83,12 +89,12 @@ public class AiChatService {
         long start = System.nanoTime();
         String outcome = "ok";
         try {
-            String answer = requestSpec(prepared)
-                    .call()
-                    .content();
+            ChatResponse response = requestSpec(prepared).call().chatResponse();
+            String answer = textOf(response);
             if (answer == null || answer.isBlank()) {
                 throw new IllegalStateException("empty model response");
             }
+            recordChatUsage(usageOf(response));
             persist(userId, prepared.sessionId(), prepared.userMessage(), answer);
             return new AiChatResponse(prepared.sessionId(), answer, true, prepared.citations());
         } catch (Exception ex) {
@@ -114,11 +120,22 @@ public class AiChatService {
         Flux<String> tokens = Flux.defer(() -> {
             StringBuilder answer = new StringBuilder();
             AtomicBoolean persisted = new AtomicBoolean(false);
+            AtomicBoolean failed = new AtomicBoolean(false);
+            AtomicReference<Usage> usageRef = new AtomicReference<>();
             return requestSpec(prepared)
                     .stream()
-                    .content()
+                    .chatResponse()
+                    .doOnNext(response -> {
+                        Usage usage = usageOf(response);
+                        if (usage != null) {
+                            usageRef.set(usage);
+                        }
+                    })
+                    .map(this::textOf)
+                    .filter(text -> text != null && !text.isEmpty())
                     .doOnNext(answer::append)
                     .onErrorResume(ex -> {
+                        failed.set(true);
                         fallbackCounter.increment();
                         log.warn("AI stream model failed: model={}, error={}", modelName, ex.getMessage());
                         answer.append(FALLBACK_ANSWER);
@@ -126,6 +143,9 @@ public class AiChatService {
                     })
                     .doOnComplete(() -> {
                         if (persisted.compareAndSet(false, true)) {
+                            if (!failed.get()) {
+                                recordChatUsage(usageRef.get());
+                            }
                             String value = answer.length() == 0 ? FALLBACK_ANSWER : answer.toString();
                             persist(userId, prepared.sessionId(), prepared.userMessage(), value);
                         }
@@ -207,6 +227,32 @@ public class AiChatService {
     private void persist(Long userId, String sessionId, String userMessage, String answer) {
         memoryStore.append(userId, sessionId, "user", userMessage);
         memoryStore.append(userId, sessionId, "assistant", answer);
+    }
+
+    private String textOf(ChatResponse response) {
+        if (response == null || response.getResult() == null
+                || response.getResult().getOutput() == null) {
+            return null;
+        }
+        return response.getResult().getOutput().getText();
+    }
+
+    private Usage usageOf(ChatResponse response) {
+        try {
+            return response == null || response.getMetadata() == null
+                    ? null : response.getMetadata().getUsage();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private void recordChatUsage(Usage usage) {
+        if (usage == null) {
+            return;
+        }
+        long prompt = usage.getPromptTokens() == null ? 0 : usage.getPromptTokens();
+        long completion = usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens();
+        aiUsageService.recordChat(modelName, prompt, completion);
     }
 
     private String normalizeSession(String sessionId) {

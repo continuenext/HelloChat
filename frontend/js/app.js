@@ -2590,7 +2590,8 @@
               '<div class="kb-row-title">' + esc(item.date) + ' · ' + esc(item.type) + '</div>' +
               '<div class="kb-row-sub">' + esc(item.model) + ' · ' +
                 Number(item.requestCount || 0) + ' 次 · ' +
-                Number(item.inputTokens || 0).toLocaleString() + ' tokens · ¥' +
+                Number(item.inputTokens || 0).toLocaleString() + ' 入 / ' +
+                Number(item.outputTokens || 0).toLocaleString() + ' 出 tokens · ¥' +
                 Number(item.costCny || 0).toFixed(4) + '</div></div></div>').join('')
         : '<div class="empty" style="padding:14px">暂无用量记录</div>';
       openModal(

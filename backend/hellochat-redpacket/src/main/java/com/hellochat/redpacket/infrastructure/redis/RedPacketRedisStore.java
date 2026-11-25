@@ -169,6 +169,22 @@ public class RedPacketRedisStore {
         }
     }
 
+    /**
+     * 红包进入 EXPIRED / EMPTY 终态后清理热状态；DB 是最终事实来源，
+     * 调用方必须在事务提交后再执行，失败也不影响退款正确性。
+     */
+    public void terminate(Long packetId) {
+        try {
+            redisTemplate.delete(List.of(
+                    PLAN_PREFIX + packetId,
+                    CLAIMED_PREFIX + packetId,
+                    READY_PREFIX + packetId));
+        } catch (Exception ex) {
+            log.warn("terminate red packet cache failed: packetId={}, error={}",
+                    packetId, ex.getMessage());
+        }
+    }
+
     public long remainCount(Long packetId) {
         Long size = redisTemplate.opsForList().size(PLAN_PREFIX + packetId);
         return size == null ? 0 : size;

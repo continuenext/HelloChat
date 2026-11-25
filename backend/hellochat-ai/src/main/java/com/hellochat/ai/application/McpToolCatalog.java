@@ -51,10 +51,17 @@ public class McpToolCatalog {
                 .filter(value -> !value.isEmpty())
                 .collect(Collectors.toSet());
         List<ToolCallback> discovered = Arrays.asList(mcpProvider.getToolCallbacks());
+        if (allowed.isEmpty()) {
+            // 白名单为空时绝不能放行全部工具：配置错误必须 fail-closed
+            this.callbacks = new ToolCallback[0];
+            this.names = List.of();
+            log.warn("MCP allowed-tools is empty; all MCP tools are disabled");
+            return;
+        }
         List<ToolCallback> filtered = new ArrayList<>();
         for (ToolCallback callback : discovered) {
             String name = callback.getToolDefinition().name();
-            if (allowed.isEmpty() || isAllowed(name, allowed)) {
+            if (isAllowed(name, allowed)) {
                 filtered.add(new AuditedToolCallback(callback));
             }
         }
@@ -129,7 +136,16 @@ public class McpToolCatalog {
                 return result;
             } catch (RuntimeException ex) {
                 outcome = "error";
-                throw ex;
+                // 把工具错误作为模型可见的反馈返回，让模型在同一轮修正参数或换工具，
+                // 而不是让整次对话直接失败。
+                String message = ex.getMessage() == null
+                        ? ex.getClass().getSimpleName() : ex.getMessage();
+                if (message.length() > 300) {
+                    message = message.substring(0, 300) + "…";
+                }
+                log.warn("MCP tool call failed: tool={}, error={}", name, message);
+                return "工具调用失败：" + message
+                        + "。请检查参数后重试；如果仍失败，请改用其他工具或直接回答。";
             } finally {
                 long elapsedMs = (System.nanoTime() - start) / 1_000_000;
                 Counter.builder("hellochat.ai.mcp.tool.calls")

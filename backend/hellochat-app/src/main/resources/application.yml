@@ -38,6 +38,8 @@ spring:
         options:
           model: ${AI_CHAT_MODEL:deepseek-chat}
           temperature: 0.6
+          # 让流式响应带上 usage，用于对话 token 计量；不支持的网关可关掉
+          stream-usage: ${AI_CHAT_STREAM_USAGE:true}
     mcp:
       client:
         enabled: ${AI_MCP_ENABLED:true}
@@ -150,6 +152,9 @@ app:
       min-page-chars: ${AI_OCR_MIN_PAGE_CHARS:30}
       max-pages: ${AI_OCR_MAX_PAGES:20}
     usage:
+      # 单价单位：元 / 百万 token；DeepSeek 价格会调整，生产按实际账单覆盖
+      chat-input-price-per-million: ${AI_CHAT_INPUT_PRICE_PER_MILLION:2}
+      chat-output-price-per-million: ${AI_CHAT_OUTPUT_PRICE_PER_MILLION:8}
       embedding-price-per-million: ${AI_EMBEDDING_PRICE_PER_MILLION:0.5}
       rerank-price-per-million: ${AI_RERANK_PRICE_PER_MILLION:0.8}
       ocr-price-per-million: ${AI_OCR_PRICE_PER_MILLION:5}

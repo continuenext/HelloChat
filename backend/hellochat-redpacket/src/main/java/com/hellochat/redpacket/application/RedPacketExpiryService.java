@@ -3,6 +3,7 @@ package com.hellochat.redpacket.application;
 import com.hellochat.common.lock.DistributedJobLock;
 import com.hellochat.redpacket.domain.RedPacket;
 import com.hellochat.redpacket.infrastructure.mapper.RedPacketMapper;
+import com.hellochat.redpacket.infrastructure.redis.RedPacketRedisStore;
 import com.hellochat.wallet.application.WalletService;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -11,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
@@ -26,17 +29,20 @@ public class RedPacketExpiryService {
     private static final Logger log = LoggerFactory.getLogger(RedPacketExpiryService.class);
 
     private final RedPacketMapper redPacketMapper;
+    private final RedPacketRedisStore redisStore;
     private final WalletService walletService;
     private final TransactionTemplate transactionTemplate;
     private final DistributedJobLock jobLock;
     private final Counter expiredCounter;
 
     public RedPacketExpiryService(RedPacketMapper redPacketMapper,
+                                  RedPacketRedisStore redisStore,
                                   WalletService walletService,
                                   PlatformTransactionManager transactionManager,
                                   DistributedJobLock jobLock,
                                   MeterRegistry meterRegistry) {
         this.redPacketMapper = redPacketMapper;
+        this.redisStore = redisStore;
         this.walletService = walletService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.jobLock = jobLock;
@@ -76,13 +82,11 @@ public class RedPacketExpiryService {
 
         long refund = packet.getRemainAmount() == null ? 0L : packet.getRemainAmount();
         LocalDateTime now = LocalDateTime.now();
-        packet.setStatus(RedPacket.STATUS_EXPIRED);
-        packet.setRemainAmount(0L);
-        packet.setRemainCount(0);
-        packet.setRefundAmount(refund);
-        packet.setRefundedAt(now);
-        packet.setUpdatedAt(now);
-        redPacketMapper.updateById(packet);
+        // 先以 CAS 写入终态（墓碑），再退款；同一事务内失败会一起回滚
+        int updated = redPacketMapper.markExpired(packetId, refund, now);
+        if (updated == 0) {
+            return false;
+        }
 
         // 仅新资金红包退款；历史 funded=0 数据只置状态，避免凭空造钱
         if (packet.getFunded() != null
@@ -90,8 +94,23 @@ public class RedPacketExpiryService {
                 && refund > 0) {
             walletService.creditForRedPacketRefund(packet.getSenderId(), packetId, refund);
         }
+        // DB 终态提交后再清理 Redis 热状态，避免读到“已过期但还剩 N 个”的旧计数
+        registerAfterCommit(() -> redisStore.terminate(packetId));
         log.info("red packet expired: id={}, refundCents={}, funded={}",
                 packetId, refund, packet.getFunded());
         return true;
+    }
+
+    private void registerAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 }

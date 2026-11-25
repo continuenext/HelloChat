@@ -110,6 +110,18 @@ try {
     JSON.stringify(stream.events));
   check('SSE 增量文本非空', stream.text.trim().length > 0, stream.text.slice(0, 120));
 
+  if (chat.json?.data?.modelAvailable !== false) {
+    const usage = await api('GET', '/ai/usage?days=1', adminToken);
+    const chatUsage = (usage.json?.data?.items || [])
+      .find((item) => item.type === 'CHAT');
+    check('对话 token 用量已入库',
+      Number(chatUsage?.inputTokens || 0) > 0,
+      JSON.stringify(chatUsage));
+    check('对话输出 token 已单独记录',
+      chatUsage && Object.prototype.hasOwnProperty.call(chatUsage, 'outputTokens'),
+      JSON.stringify(chatUsage));
+  }
+
   if (REQUIRE_MCP) {
     const calc = await api('POST', '/ai/chat', token, {
       sessionId: 'mcp', message: '请调用 MCP 计算器工具计算 (12345*6789)+42，只回答最终数字'

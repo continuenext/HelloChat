@@ -12,6 +12,7 @@ public class AiUsageDaily {
     private String model;
     private Long requestCount;
     private Long inputTokens;
+    private Long outputTokens;
     private Long costMicros;
 
     public LocalDate getUsageDate() { return usageDate; }
@@ -24,6 +25,8 @@ public class AiUsageDaily {
     public void setRequestCount(Long requestCount) { this.requestCount = requestCount; }
     public Long getInputTokens() { return inputTokens; }
     public void setInputTokens(Long inputTokens) { this.inputTokens = inputTokens; }
+    public Long getOutputTokens() { return outputTokens; }
+    public void setOutputTokens(Long outputTokens) { this.outputTokens = outputTokens; }
     public Long getCostMicros() { return costMicros; }
     public void setCostMicros(Long costMicros) { this.costMicros = costMicros; }
 }

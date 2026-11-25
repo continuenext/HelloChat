@@ -19,6 +19,7 @@ public record AiUsageResponse(
             String model,
             long requestCount,
             long inputTokens,
+            long outputTokens,
             BigDecimal costCny
     ) {
     }

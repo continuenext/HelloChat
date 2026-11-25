@@ -29,6 +29,7 @@ import java.util.List;
 @Service
 public class AiUsageService {
 
+    public static final String TYPE_CHAT = "CHAT";
     public static final String TYPE_EMBEDDING = "EMBEDDING";
     public static final String TYPE_RERANK = "RERANK";
     public static final String TYPE_OCR = "OCR";
@@ -40,6 +41,8 @@ public class AiUsageService {
     private final StringRedisTemplate redisTemplate;
     private final ApplicationEventPublisher eventPublisher;
     private final MeterRegistry meterRegistry;
+    private final BigDecimal chatInputPrice;
+    private final BigDecimal chatOutputPrice;
     private final BigDecimal embeddingPrice;
     private final BigDecimal rerankPrice;
     private final BigDecimal ocrPrice;
@@ -52,6 +55,8 @@ public class AiUsageService {
                           StringRedisTemplate redisTemplate,
                           ApplicationEventPublisher eventPublisher,
                           MeterRegistry meterRegistry,
+                          @Value("${app.ai.usage.chat-input-price-per-million:2}") BigDecimal chatInputPrice,
+                          @Value("${app.ai.usage.chat-output-price-per-million:8}") BigDecimal chatOutputPrice,
                           @Value("${app.ai.usage.embedding-price-per-million:0.5}") BigDecimal embeddingPrice,
                           @Value("${app.ai.usage.rerank-price-per-million:0.8}") BigDecimal rerankPrice,
                           @Value("${app.ai.usage.ocr-price-per-million:5}") BigDecimal ocrPrice,
@@ -63,6 +68,8 @@ public class AiUsageService {
         this.redisTemplate = redisTemplate;
         this.eventPublisher = eventPublisher;
         this.meterRegistry = meterRegistry;
+        this.chatInputPrice = chatInputPrice;
+        this.chatOutputPrice = chatOutputPrice;
         this.embeddingPrice = embeddingPrice;
         this.rerankPrice = rerankPrice;
         this.ocrPrice = ocrPrice;
@@ -71,20 +78,24 @@ public class AiUsageService {
         this.alertAdminUsernames = alertAdminUsernames;
     }
 
+    public void recordChat(String model, long promptTokens, long completionTokens) {
+        record(TYPE_CHAT, model, promptTokens, completionTokens);
+    }
+
     public void recordEmbedding(String model, long tokens) {
-        record(TYPE_EMBEDDING, model, tokens);
+        record(TYPE_EMBEDDING, model, tokens, 0);
     }
 
     public void recordRerank(String model, long tokens) {
-        record(TYPE_RERANK, model, tokens);
+        record(TYPE_RERANK, model, tokens, 0);
     }
 
     public void recordOcr(String model, long tokens) {
-        record(TYPE_OCR, model, tokens);
+        record(TYPE_OCR, model, tokens, 0);
     }
 
-    private void record(String type, String model, long tokens) {
-        if (tokens <= 0) {
+    private void record(String type, String model, long inputTokens, long outputTokens) {
+        if (inputTokens <= 0 && outputTokens <= 0) {
             return;
         }
         String safeModel = model == null || model.isBlank() ? "unknown" : model;
@@ -96,26 +107,35 @@ public class AiUsageService {
                     .tag("type", type)
                     .tag("model", safeModel)
                     .register(meterRegistry)
-                    .increment(tokens);
+                    .increment(inputTokens + outputTokens);
             Counter.builder("hellochat.ai.usage.requests")
                     .tag("type", type)
                     .tag("model", safeModel)
                     .register(meterRegistry)
                     .increment();
-            usageMapper.add(LocalDate.now(), type, safeModel, tokens, costMicros(type, tokens));
+            usageMapper.add(LocalDate.now(), type, safeModel,
+                    inputTokens, outputTokens, costMicros(type, inputTokens, outputTokens));
         } catch (Exception ex) {
-            log.warn("AI usage record failed: type={}, model={}, tokens={}, error={}",
-                    type, safeModel, tokens, ex.getMessage());
+            log.warn("AI usage record failed: type={}, model={}, input={}, output={}, error={}",
+                    type, safeModel, inputTokens, outputTokens, ex.getMessage());
         }
     }
 
-    private long costMicros(String type, long tokens) {
+    private long costMicros(String type, long inputTokens, long outputTokens) {
+        if (TYPE_CHAT.equals(type)) {
+            return tokensCostMicros(chatInputPrice, inputTokens)
+                    + tokensCostMicros(chatOutputPrice, outputTokens);
+        }
         BigDecimal price = switch (type) {
             case TYPE_RERANK -> rerankPrice;
             case TYPE_OCR -> ocrPrice;
             default -> embeddingPrice;
         };
-        if (price == null || price.signum() <= 0) {
+        return tokensCostMicros(price, inputTokens);
+    }
+
+    private long tokensCostMicros(BigDecimal price, long tokens) {
+        if (price == null || price.signum() <= 0 || tokens <= 0) {
             return 0;
         }
         // 单价单位是“元/百万 token”，换算成微元时恰好等于 tokens * price
@@ -137,7 +157,8 @@ public class AiUsageService {
         long monthMicros = 0;
         for (AiUsageDaily row : rows) {
             LocalDate date = row.getUsageDate();
-            long tokens = row.getInputTokens() == null ? 0 : row.getInputTokens();
+            long tokens = (row.getInputTokens() == null ? 0 : row.getInputTokens())
+                    + (row.getOutputTokens() == null ? 0 : row.getOutputTokens());
             long micros = row.getCostMicros() == null ? 0 : row.getCostMicros();
             if (today.equals(date)) {
                 todayTokens += tokens;
@@ -156,6 +177,7 @@ public class AiUsageService {
                         row.getModel(),
                         row.getRequestCount() == null ? 0 : row.getRequestCount(),
                         row.getInputTokens() == null ? 0 : row.getInputTokens(),
+                        row.getOutputTokens() == null ? 0 : row.getOutputTokens(),
                         BigDecimal.valueOf(row.getCostMicros() == null ? 0 : row.getCostMicros(), 6)))
                 .toList();
         return new AiUsageResponse(

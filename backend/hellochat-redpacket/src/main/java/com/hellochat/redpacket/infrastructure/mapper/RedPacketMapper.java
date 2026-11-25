@@ -29,4 +29,15 @@ public interface RedPacketMapper extends BaseMapper<RedPacket> {
     @Update("UPDATE hc_red_packet SET status = 'EMPTY', updated_at = NOW(3) "
             + "WHERE id = #{packetId} AND status = 'ACTIVE' AND remain_count <= 0")
     int markEmptyIfDone(@Param("packetId") Long packetId);
+
+    /**
+     * 终态 CAS：只有仍处于 ACTIVE 的过期红包才能写成 EXPIRED，
+     * 防止并发退款或重复扫描覆盖已结束状态。
+     */
+    @Update("UPDATE hc_red_packet SET status = 'EXPIRED', remain_amount = 0, remain_count = 0, "
+            + "refund_amount = #{refund}, refunded_at = #{now}, updated_at = #{now} "
+            + "WHERE id = #{packetId} AND status = 'ACTIVE' AND expire_at < #{now}")
+    int markExpired(@Param("packetId") Long packetId,
+                    @Param("refund") Long refund,
+                    @Param("now") LocalDateTime now);
 }

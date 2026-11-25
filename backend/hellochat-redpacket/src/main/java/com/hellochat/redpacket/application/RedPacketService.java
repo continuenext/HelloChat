@@ -405,6 +405,11 @@ public class RedPacketService {
     }
 
     private RedPacketResponse toResponse(RedPacket packet, Long messageId) {
+        long dbRemain = packet.getRemainCount() == null ? 0 : packet.getRemainCount();
+        // 终态红包以 DB 为准，避免 Redis TTL 尚未到期时展示“已过期但还剩 N 个”
+        long remain = RedPacket.STATUS_ACTIVE.equals(packet.getStatus())
+                ? Math.max(dbRemain, redisStore.remainCount(packet.getId()))
+                : dbRemain;
         return new RedPacketResponse(
                 packet.getId(),
                 packet.getConversationId(),
@@ -414,9 +419,7 @@ public class RedPacketService {
                 packet.getTotalCount(),
                 packet.getBlessing(),
                 packet.getStatus(),
-                Math.max(
-                        packet.getRemainCount() == null ? 0 : packet.getRemainCount(),
-                        redisStore.remainCount(packet.getId())),
+                remain,
                 packet.getExpireAt() == null ? null : packet.getExpireAt().toString(),
                 messageId
         );

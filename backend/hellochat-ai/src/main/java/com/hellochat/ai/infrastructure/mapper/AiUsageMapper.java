@@ -14,21 +14,23 @@ public interface AiUsageMapper {
 
     @Insert("""
             INSERT INTO hc_ai_usage_daily
-                (usage_date, usage_type, model, request_count, input_tokens, cost_micros)
-            VALUES (#{date}, #{type}, #{model}, 1, #{tokens}, #{costMicros})
+                (usage_date, usage_type, model, request_count, input_tokens, output_tokens, cost_micros)
+            VALUES (#{date}, #{type}, #{model}, 1, #{inputTokens}, #{outputTokens}, #{costMicros})
             ON DUPLICATE KEY UPDATE
                 request_count = request_count + 1,
-                input_tokens = input_tokens + #{tokens},
+                input_tokens = input_tokens + #{inputTokens},
+                output_tokens = output_tokens + #{outputTokens},
                 cost_micros = cost_micros + #{costMicros}
             """)
     int add(@Param("date") LocalDate date,
             @Param("type") String type,
             @Param("model") String model,
-            @Param("tokens") long tokens,
+            @Param("inputTokens") long inputTokens,
+            @Param("outputTokens") long outputTokens,
             @Param("costMicros") long costMicros);
 
     @Select("""
-            SELECT usage_date, usage_type, model, request_count, input_tokens, cost_micros
+            SELECT usage_date, usage_type, model, request_count, input_tokens, output_tokens, cost_micros
             FROM hc_ai_usage_daily
             WHERE usage_date >= #{start}
             ORDER BY usage_date DESC, usage_type, model
