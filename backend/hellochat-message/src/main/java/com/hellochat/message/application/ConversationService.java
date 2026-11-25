@@ -322,7 +322,12 @@ public class ConversationService {
                 conversation.getLastSeq() == null ? 0L : conversation.getLastSeq(),
                 unread == null ? 0L : unread,
                 lastMessage == null ? null : MessageResponse.from(lastMessage),
-                conversation.getUpdatedAt() == null ? null : conversation.getUpdatedAt().toString()
+                // 会话 updated_at 由 MySQL CURRENT_TIMESTAMP 写入（UTC），消息时间是 JVM 本地时间；
+                // 列表展示统一使用最后一条消息的本地时间，避免相差 8 小时。
+                lastMessage != null && lastMessage.getCreatedAt() != null
+                        ? lastMessage.getCreatedAt().toString()
+                        : (conversation.getUpdatedAt() == null
+                                ? null : conversation.getUpdatedAt().toString())
         );
     }
 }

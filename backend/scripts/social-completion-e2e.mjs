@@ -171,6 +171,13 @@ try {
     if (sent.json?.code !== 0) throw new Error('send history message failed: ' + JSON.stringify(sent.json));
     await sleep(60);
   }
+  const convList = await api('GET', '/conversations', A.token);
+  const convEntry = (convList.json?.data || [])
+    .find((item) => String(item.conversationId) === String(conversationId));
+  check('会话列表时间与最后消息时间一致',
+    convEntry?.updatedAt === convEntry?.lastMessage?.createdAt,
+    JSON.stringify({ updatedAt: convEntry?.updatedAt, last: convEntry?.lastMessage?.createdAt }));
+
   const history = await api('GET',
     '/conversations/' + conversationId + '/messages?limit=50', A.token);
   const nextBeforeSeq = history.json?.data?.nextBeforeSeq;
