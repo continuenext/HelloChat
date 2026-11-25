@@ -767,17 +767,23 @@
   }
 
   let presenceTimer = null;
+  function pingPresence() {
+    if (!state.loggedIn) return Promise.resolve();
+    return window.HCApi.request('/presence/ping', { method: 'POST' }).catch(() => {});
+  }
+
   function startPresencePolling() {
     if (presenceTimer) clearInterval(presenceTimer);
+    pingPresence();
     presenceTimer = setInterval(() => {
       if (!state.loggedIn || document.hidden) return;
-      refreshContacts()
+      pingPresence().then(() => refreshContacts())
         .then(() => {
           renderListContent();
           if (view === 'contacts') render();
         })
         .catch(() => {});
-    }, 60000);
+    }, 45000);
   }
 
   function stopPresencePolling() {
@@ -5991,7 +5997,13 @@
     if (document.visibilityState === 'visible') {
       markActivity();
       revalidateSession();
+      if (state.loggedIn && wsClient && !wsClient.isOnline()) wsClient.reconnect();
+      pingPresence();
     }
+  });
+  window.addEventListener('online', () => {
+    if (state.loggedIn && wsClient && !wsClient.isOnline()) wsClient.reconnect();
+    pingPresence();
   });
   window.addEventListener('storage', (event) => {
     if (event.key && event.key.indexOf('hellochat_auth_v1') !== 0) return;

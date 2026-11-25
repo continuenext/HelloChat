@@ -26,6 +26,8 @@ public class PresenceService {
 
     private static final Logger log = LoggerFactory.getLogger(PresenceService.class);
     private static final String ROUTE_PREFIX = "ws:route:";
+    private static final String ACTIVE_PREFIX = "presence:active:";
+    private static final java.time.Duration ACTIVE_TTL = java.time.Duration.ofSeconds(120);
 
     private final StringRedisTemplate redisTemplate;
     private final UserService userService;
@@ -56,15 +58,31 @@ public class PresenceService {
         }
         try {
             Long size = redisTemplate.opsForSet().size(ROUTE_PREFIX + userId);
-            return size != null && size > 0;
+            if (size != null && size > 0) {
+                return true;
+            }
+            // 移动端浏览器切后台会短暂断开 WebSocket；最近 2 分钟内有活跃请求仍视为在线
+            return Boolean.TRUE.equals(redisTemplate.hasKey(ACTIVE_PREFIX + userId));
         } catch (Exception ex) {
             log.warn("presence check failed: userId={}, error={}", userId, ex.getMessage());
             return false;
         }
     }
 
+    public void markActive(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        try {
+            redisTemplate.opsForValue().set(ACTIVE_PREFIX + userId, "1", ACTIVE_TTL);
+        } catch (Exception ex) {
+            log.warn("presence active write failed: userId={}, error={}", userId, ex.getMessage());
+        }
+    }
+
     public User updateMode(Long userId, String mode) {
         User user = userService.updatePresenceMode(userId, mode);
+        markActive(userId);
         publishChanged(userId);
         return user;
     }

@@ -214,6 +214,10 @@ public class ContactService {
         return presenceService.updateMode(userId, mode);
     }
 
+    public void markActive(Long userId) {
+        presenceService.markActive(userId);
+    }
+
     public List<FriendTagResponse> listTags(Long userId) {
         return friendTagMapper.selectList(new LambdaQueryWrapper<FriendTag>()
                         .eq(FriendTag::getUserId, userId)

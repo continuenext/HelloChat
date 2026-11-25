@@ -115,6 +115,12 @@ public class ContactController {
         return ApiResponse.ok();
     }
 
+    @PostMapping("/presence/ping")
+    public ApiResponse<Void> presencePing(@AuthenticationPrincipal UserPrincipal principal) {
+        contactService.markActive(requireId(principal));
+        return ApiResponse.ok();
+    }
+
     @PatchMapping("/presence")
     public ApiResponse<UserProfileResponse> updatePresence(
             @AuthenticationPrincipal UserPrincipal principal,
