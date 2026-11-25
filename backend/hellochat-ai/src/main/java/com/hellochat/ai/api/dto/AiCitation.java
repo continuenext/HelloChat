@@ -11,9 +11,15 @@ public record AiCitation(
         Long kbId,
         Integer pageNo,
         String sectionTitle,
-        String chunkId
+        String chunkId,
+        String folderPath
 ) {
     public AiCitation(String title, String snippet, Double score) {
-        this(title, snippet, score, null, null, null, null, null);
+        this(title, snippet, score, null, null, null, null, null, null);
+    }
+
+    public AiCitation(String title, String snippet, Double score, Long documentId, Long kbId,
+                      Integer pageNo, String sectionTitle, String chunkId) {
+        this(title, snippet, score, documentId, kbId, pageNo, sectionTitle, chunkId, null);
     }
 }

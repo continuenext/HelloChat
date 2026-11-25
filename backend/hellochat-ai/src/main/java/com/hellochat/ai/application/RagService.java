@@ -3,6 +3,7 @@ package com.hellochat.ai.application;
 import com.hellochat.ai.api.dto.AiCitation;
 import com.hellochat.ai.domain.KbChunk;
 import com.hellochat.ai.domain.KbDocument;
+import com.hellochat.ai.domain.KbFolder;
 import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
 import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
 import com.hellochat.common.api.ErrorCode;
@@ -99,6 +100,7 @@ public class RagService {
     private final DistributedJobLock jobLock;
     private final KbChunkMapper chunkMapper;
     private final KbDocumentMapper documentMapper;
+    private final KbFolderPathResolver folderPaths;
     private final RerankService rerankService;
     private final AiUsageService usageService;
     private final MeterRegistry meterRegistry;
@@ -131,6 +133,7 @@ public class RagService {
                       DistributedJobLock jobLock,
                       KbChunkMapper chunkMapper,
                       KbDocumentMapper documentMapper,
+                      KbFolderPathResolver folderPaths,
                       RerankService rerankService,
                       AiUsageService usageService,
                       MeterRegistry meterRegistry) {
@@ -155,6 +158,7 @@ public class RagService {
         this.jobLock = jobLock;
         this.chunkMapper = chunkMapper;
         this.documentMapper = documentMapper;
+        this.folderPaths = folderPaths;
         this.rerankService = rerankService;
         this.usageService = usageService;
         this.meterRegistry = meterRegistry;
@@ -249,37 +253,55 @@ public class RagService {
      * 用 RRF 融合后做轻量词面重排。
      */
     public List<AiCitation> searchInKbs(String query, Collection<Long> kbIds, int max) {
-        if (!ready || embeddingStore == null || query == null || query.isBlank()
-                || kbIds == null || kbIds.isEmpty()) {
+        return search(query, kbIds, null, max, "kb");
+    }
+
+    public List<AiCitation> searchInDocuments(String query, Collection<Long> documentIds, int max) {
+        return search(query, List.of(), documentIds, max, "document");
+    }
+
+    private List<AiCitation> search(String query, Collection<Long> kbIds,
+                                    Collection<Long> documentIds, int max, String scope) {
+        if (!ready || embeddingStore == null || query == null || query.isBlank()) {
+            return List.of();
+        }
+        List<Long> ids = kbIds == null ? List.of() : kbIds.stream().distinct().toList();
+        List<Long> docIds = documentIds == null ? null : documentIds.stream().distinct().toList();
+        if (docIds != null ? docIds.isEmpty() : ids.isEmpty()) {
             return List.of();
         }
         long start = System.nanoTime();
         String mode = hybridEnabled ? "hybrid" : "dense";
         try {
-            List<Long> ids = kbIds.stream().distinct().toList();
             int candidateLimit = Math.max(max * 3, 10);
-            List<AiCitation> dense = denseSearch(query, ids, candidateLimit);
+            List<AiCitation> dense = denseSearch(query, ids, docIds, candidateLimit);
+            List<AiCitation> results;
             if (!hybridEnabled) {
-                return rerankService.rerank(query, dense, max);
+                results = rerankService.rerank(query, dense, max);
+            } else {
+                List<AiCitation> keyword = keywordSearch(query, ids, docIds,
+                        Math.max(keywordCandidates, candidateLimit));
+                List<AiCitation> fused = fuseAndRerank(dense, keyword, query, max);
+                results = rerankService.rerank(query, fused, max);
             }
-            List<AiCitation> keyword = keywordSearch(query, ids,
-                    Math.max(keywordCandidates, candidateLimit));
-            List<AiCitation> fused = fuseAndRerank(dense, keyword, query, max);
-            return rerankService.rerank(query, fused, max);
+            return withFolderPaths(results);
         } catch (Exception ex) {
             log.warn("AI KB search failed: {}", ex.getMessage());
             return List.of();
         } finally {
             Timer.builder("hellochat.ai.rag.search")
                     .tag("mode", mode)
+                    .tag("scope", scope)
                     .register(meterRegistry)
                     .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
     }
 
-    private List<AiCitation> denseSearch(String query, List<Long> kbIds, int limit) {
-        List<String> ids = kbIds.stream().map(String::valueOf).toList();
-        Filter filter = metadataKey("kb_id").isIn(ids);
+    private List<AiCitation> denseSearch(String query, List<Long> kbIds,
+                                         List<Long> documentIds, int limit) {
+        Filter filter = documentIds != null
+                ? metadataKey("document_id").isIn(documentIds.stream().map(String::valueOf).toList())
+                : metadataKey("kb_id").isIn(kbIds.stream().map(String::valueOf).toList());
         Response<Embedding> embeddingResponse = embeddingModel.embed(query);
         recordEmbeddingUsage(embeddingResponse);
         Embedding queryEmbedding = embeddingResponse.content();
@@ -316,9 +338,12 @@ public class RagService {
         return citations;
     }
 
-    private List<AiCitation> keywordSearch(String query, List<Long> kbIds, int limit) {
+    private List<AiCitation> keywordSearch(String query, List<Long> kbIds,
+                                           List<Long> scopedDocumentIds, int limit) {
         try {
-            List<KbChunk> chunks = chunkMapper.keywordSearch(kbIds, query, limit);
+            List<KbChunk> chunks = scopedDocumentIds != null
+                    ? chunkMapper.keywordSearchByDocuments(scopedDocumentIds, query, limit)
+                    : chunkMapper.keywordSearch(kbIds, query, limit);
             if (chunks == null || chunks.isEmpty()) {
                 return List.of();
             }
@@ -346,6 +371,45 @@ public class RagService {
             log.warn("AI KB keyword search failed: {}", ex.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * 引用里展示“医学 / 考研408”面包屑。文件夹关系只以 MySQL 为准，
+     * 这样移动/重命名文件夹不需要更新向量库元数据。
+     */
+    private List<AiCitation> withFolderPaths(List<AiCitation> citations) {
+        if (citations.isEmpty()) {
+            return citations;
+        }
+        List<Long> documentIds = citations.stream()
+                .map(AiCitation::documentId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (documentIds.isEmpty()) {
+            return citations;
+        }
+        Map<Long, KbDocument> documents = new HashMap<>();
+        for (KbDocument document : documentMapper.selectBatchIds(documentIds)) {
+            documents.put(document.getId(), document);
+        }
+        Map<Long, Map<Long, KbFolder>> foldersByKb = new HashMap<>();
+        Map<Long, String> paths = new HashMap<>();
+        for (KbDocument document : documents.values()) {
+            if (document.getFolderId() == null) {
+                paths.put(document.getId(), "");
+                continue;
+            }
+            Map<Long, KbFolder> folders = foldersByKb.computeIfAbsent(
+                    document.getKbId(), folderPaths::folders);
+            paths.put(document.getId(), folderPaths.path(
+                    folders.get(document.getFolderId()), folders));
+        }
+        return citations.stream().map(citation -> new AiCitation(
+                citation.title(), citation.snippet(), citation.score(),
+                citation.documentId(), citation.kbId(), citation.pageNo(),
+                citation.sectionTitle(), citation.chunkId(),
+                paths.get(citation.documentId()))).toList();
     }
 
     private List<AiCitation> fuseAndRerank(List<AiCitation> dense, List<AiCitation> keyword,

@@ -15,6 +15,7 @@ import com.hellochat.ai.domain.KbAcl;
 import com.hellochat.ai.domain.KbChunk;
 import com.hellochat.ai.domain.KbDocument;
 import com.hellochat.ai.domain.KbDocumentVersion;
+import com.hellochat.ai.domain.KbFolder;
 import com.hellochat.ai.domain.KbIngestJob;
 import com.hellochat.ai.domain.KnowledgeBase;
 import com.hellochat.ai.infrastructure.AiDocumentStorage;
@@ -22,6 +23,7 @@ import com.hellochat.ai.infrastructure.mapper.KbAclMapper;
 import com.hellochat.ai.infrastructure.mapper.KbChunkMapper;
 import com.hellochat.ai.infrastructure.mapper.KbDocumentMapper;
 import com.hellochat.ai.infrastructure.mapper.KbDocumentVersionMapper;
+import com.hellochat.ai.infrastructure.mapper.KbFolderMapper;
 import com.hellochat.ai.infrastructure.mapper.KbIngestJobMapper;
 import com.hellochat.ai.infrastructure.mapper.KnowledgeBaseMapper;
 import com.hellochat.common.api.ErrorCode;
@@ -62,6 +64,8 @@ public class KnowledgeBaseService {
     private final KbIngestJobMapper jobMapper;
     private final KbAclMapper aclMapper;
     private final KbDocumentVersionMapper versionMapper;
+    private final KbFolderMapper folderMapper;
+    private final KbFolderPathResolver folderPaths;
     private final GroupMapper groupMapper;
     private final GroupMemberMapper groupMemberMapper;
     private final AiDocumentStorage storage;
@@ -75,6 +79,8 @@ public class KnowledgeBaseService {
                                 KbIngestJobMapper jobMapper,
                                 KbAclMapper aclMapper,
                                 KbDocumentVersionMapper versionMapper,
+                                KbFolderMapper folderMapper,
+                                KbFolderPathResolver folderPaths,
                                 GroupMapper groupMapper,
                                 GroupMemberMapper groupMemberMapper,
                                 AiDocumentStorage storage,
@@ -87,6 +93,8 @@ public class KnowledgeBaseService {
         this.jobMapper = jobMapper;
         this.aclMapper = aclMapper;
         this.versionMapper = versionMapper;
+        this.folderMapper = folderMapper;
+        this.folderPaths = folderPaths;
         this.groupMapper = groupMapper;
         this.groupMemberMapper = groupMemberMapper;
         this.storage = storage;
@@ -210,6 +218,7 @@ public class KnowledgeBaseService {
         chunkMapper.delete(new LambdaQueryWrapper<KbChunk>().eq(KbChunk::getKbId, kbId));
         versionMapper.delete(new LambdaQueryWrapper<KbDocumentVersion>()
                 .eq(KbDocumentVersion::getKbId, kbId));
+        folderMapper.delete(new LambdaQueryWrapper<KbFolder>().eq(KbFolder::getKbId, kbId));
         aclMapper.delete(new LambdaQueryWrapper<KbAcl>().eq(KbAcl::getKbId, kbId));
         kb.setStatus(KnowledgeBase.STATUS_DELETED);
         kb.setUpdatedAt(LocalDateTime.now());
@@ -219,17 +228,34 @@ public class KnowledgeBaseService {
     public List<KbDocumentResponse> listDocuments(Long userId, Long kbId) {
         PermissionContext context = permissionContext(userId);
         requireReadableKb(kbId, context);
+        Map<Long, KbFolder> folders = folderPaths.folders(kbId);
         return documentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                         .eq(KbDocument::getKbId, kbId)
                         .ne(KbDocument::getStatus, KbDocument.STATUS_DELETED)
                         .orderByDesc(KbDocument::getCreatedAt))
-                .stream().map(this::toDocumentResponse).toList();
+                .stream().map(document -> toDocumentResponse(document, folders)).toList();
+    }
+
+    /**
+     * 移动文档到另一个文件夹（folderId 为 null/0 表示根目录）。只改 folder_id，不重建索引。
+     */
+    @Transactional
+    public KbDocumentResponse moveDocument(Long userId, Long kbId, Long documentId, Long folderId) {
+        PermissionContext context = permissionContext(userId);
+        requireWritableKb(kbId, context);
+        KbDocument document = requireDocument(kbId, documentId);
+        document.setFolderId(normalizeFolderId(kbId, folderId));
+        document.setUpdatedAt(LocalDateTime.now());
+        documentMapper.updateById(document);
+        return toDocumentResponse(document);
     }
 
     @Transactional
-    public KbDocumentResponse uploadDocument(Long userId, Long kbId, MultipartFile file, String title) {
+    public KbDocumentResponse uploadDocument(Long userId, Long kbId, MultipartFile file,
+                                             String title, Long folderId) {
         PermissionContext context = permissionContext(userId);
         KnowledgeBase kb = requireWritableKb(kbId, context);
+        Long targetFolderId = normalizeFolderId(kbId, folderId);
         UploadedFile upload = readUpload(file, userId);
         Long duplicate = documentMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
                 .eq(KbDocument::getKbId, kbId)
@@ -245,6 +271,7 @@ public class KnowledgeBaseService {
         KbDocument document = new KbDocument();
         document.setId(documentId);
         document.setKbId(kbId);
+        document.setFolderId(targetFolderId);
         document.setTitle(normalizeTitle(title, upload.fileName()));
         document.setFileName(upload.fileName());
         document.setSourceType(upload.sourceType());
@@ -468,13 +495,28 @@ public class KnowledgeBaseService {
     }
 
     public List<Long> accessibleKbIds(Long userId) {
+        return readableKnowledgeBases(userId).stream().map(KnowledgeBase::getId).toList();
+    }
+
+    public List<KnowledgeBase> readableKnowledgeBases(Long userId) {
         PermissionContext context = permissionContext(userId);
         return kbMapper.selectList(new LambdaQueryWrapper<KnowledgeBase>()
-                        .eq(KnowledgeBase::getStatus, KnowledgeBase.STATUS_ACTIVE))
+                        .eq(KnowledgeBase::getStatus, KnowledgeBase.STATUS_ACTIVE)
+                        .orderByDesc(KnowledgeBase::getUpdatedAt))
                 .stream()
                 .filter(kb -> canRead(kb, context))
-                .map(KnowledgeBase::getId)
                 .toList();
+    }
+
+    /**
+     * 供文件夹、检索范围等模块复用同一套权限判断。
+     */
+    public KnowledgeBase requireReadableKnowledgeBase(Long userId, Long kbId) {
+        return requireReadableKb(kbId, permissionContext(userId));
+    }
+
+    public KnowledgeBase requireWritableKnowledgeBase(Long userId, Long kbId) {
+        return requireWritableKb(kbId, permissionContext(userId));
     }
 
     public List<KbAclResponse> listAcl(Long userId, Long kbId) {
@@ -893,13 +935,36 @@ public class KnowledgeBaseService {
     }
 
     private KbDocumentResponse toDocumentResponse(KbDocument document) {
+        return toDocumentResponse(document, null);
+    }
+
+    private KbDocumentResponse toDocumentResponse(KbDocument document,
+                                                  Map<Long, KbFolder> folders) {
+        String folderPath = "";
+        if (document.getFolderId() != null) {
+            folderPath = folders == null
+                    ? folderPaths.path(document.getKbId(), document.getFolderId())
+                    : folderPaths.path(folders.get(document.getFolderId()), folders);
+        }
         return new KbDocumentResponse(
                 document.getId(), document.getKbId(), document.getTitle(), document.getFileName(),
                 document.getSourceType(), document.getSizeBytes() == null ? 0 : document.getSizeBytes(),
                 document.getStatus(), document.getErrorMessage(),
                 document.getChunkCount() == null ? 0 : document.getChunkCount(),
                 currentVersion(document),
-                document.getCreatedAt() == null ? null : document.getCreatedAt().toString());
+                document.getCreatedAt() == null ? null : document.getCreatedAt().toString(),
+                document.getFolderId(), folderPath);
+    }
+
+    private Long normalizeFolderId(Long kbId, Long folderId) {
+        if (folderId == null || folderId <= 0) {
+            return null;
+        }
+        KbFolder folder = folderMapper.selectById(folderId);
+        if (folder == null || !folder.getKbId().equals(kbId)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "文件夹不存在");
+        }
+        return folderId;
     }
 
     private record UploadedFile(String fileName, String sourceType, byte[] data,

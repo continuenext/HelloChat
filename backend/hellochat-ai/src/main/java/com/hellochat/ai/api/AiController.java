@@ -7,17 +7,26 @@ import com.hellochat.ai.api.dto.AiKnowledgeRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
 import com.hellochat.ai.api.dto.AiStatusResponse;
 import com.hellochat.ai.api.dto.AiUsageResponse;
+import com.hellochat.ai.api.dto.CreateKbFolderRequest;
 import com.hellochat.ai.api.dto.KbAclRequest;
 import com.hellochat.ai.api.dto.KbAclResponse;
 import com.hellochat.ai.api.dto.KbChunkResponse;
 import com.hellochat.ai.api.dto.KbCreateRequest;
 import com.hellochat.ai.api.dto.KbDocumentResponse;
 import com.hellochat.ai.api.dto.KbDocumentVersionResponse;
+import com.hellochat.ai.api.dto.KbFolderResponse;
 import com.hellochat.ai.api.dto.KbResponse;
+import com.hellochat.ai.api.dto.KbScopeRequest;
+import com.hellochat.ai.api.dto.KbScopeResponse;
 import com.hellochat.ai.api.dto.KbSearchRequest;
+import com.hellochat.ai.api.dto.KbTreeResponse;
 import com.hellochat.ai.api.dto.KbUpdateRequest;
+import com.hellochat.ai.api.dto.MoveKbDocumentRequest;
+import com.hellochat.ai.api.dto.UpdateKbFolderRequest;
 import com.hellochat.ai.application.AiChatService;
 import com.hellochat.ai.application.AiUsageService;
+import com.hellochat.ai.application.KbFolderService;
+import com.hellochat.ai.application.KbScopeService;
 import com.hellochat.ai.application.KnowledgeBaseService;
 import com.hellochat.common.api.ApiResponse;
 import com.hellochat.common.api.ErrorCode;
@@ -32,6 +41,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -51,13 +61,19 @@ public class AiController {
 
     private final AiChatService aiChatService;
     private final KnowledgeBaseService knowledgeBaseService;
+    private final KbFolderService kbFolderService;
+    private final KbScopeService kbScopeService;
     private final AiUsageService aiUsageService;
 
     public AiController(AiChatService aiChatService,
                         KnowledgeBaseService knowledgeBaseService,
+                        KbFolderService kbFolderService,
+                        KbScopeService kbScopeService,
                         AiUsageService aiUsageService) {
         this.aiChatService = aiChatService;
         this.knowledgeBaseService = knowledgeBaseService;
+        this.kbFolderService = kbFolderService;
+        this.kbScopeService = kbScopeService;
         this.aiUsageService = aiUsageService;
     }
 
@@ -134,6 +150,28 @@ public class AiController {
         return ApiResponse.ok(aiChatService.history(requireId(principal), sessionId));
     }
 
+    @GetMapping("/chat/scope")
+    public ApiResponse<KbScopeResponse> chatScope(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "sessionId", defaultValue = "default") String sessionId) {
+        return ApiResponse.ok(kbScopeService.get(requireId(principal), sessionId));
+    }
+
+    @PutMapping("/chat/scope")
+    public ApiResponse<KbScopeResponse> saveChatScope(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody KbScopeRequest request) {
+        return ApiResponse.ok(kbScopeService.save(requireId(principal), request));
+    }
+
+    @DeleteMapping("/chat/scope")
+    public ApiResponse<Void> resetChatScope(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "sessionId", defaultValue = "default") String sessionId) {
+        kbScopeService.reset(requireId(principal), sessionId);
+        return ApiResponse.ok();
+    }
+
     @GetMapping("/status")
     public ApiResponse<AiStatusResponse> status() {
         return ApiResponse.ok(aiChatService.status());
@@ -194,9 +232,60 @@ public class AiController {
             @AuthenticationPrincipal UserPrincipal principal,
             @PathVariable("id") Long kbId,
             @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "title", required = false) String title) {
+            @RequestParam(value = "title", required = false) String title,
+            @RequestParam(value = "folderId", required = false) Long folderId) {
         return ApiResponse.ok(knowledgeBaseService.uploadDocument(
-                requireId(principal), kbId, file, title));
+                requireId(principal), kbId, file, title, folderId));
+    }
+
+    @GetMapping("/kb-tree")
+    public ApiResponse<List<KbTreeResponse>> kbTree(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ApiResponse.ok(kbFolderService.treeForUser(requireId(principal)));
+    }
+
+    @GetMapping("/kbs/{id}/folders")
+    public ApiResponse<List<KbFolderResponse>> folders(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId) {
+        return ApiResponse.ok(kbFolderService.tree(requireId(principal), kbId));
+    }
+
+    @PostMapping("/kbs/{id}/folders")
+    public ApiResponse<KbFolderResponse> createFolder(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @Valid @RequestBody CreateKbFolderRequest request) {
+        return ApiResponse.ok(kbFolderService.create(requireId(principal), kbId, request));
+    }
+
+    @PatchMapping("/kbs/{id}/folders/{folderId}")
+    public ApiResponse<KbFolderResponse> renameFolder(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("folderId") Long folderId,
+            @Valid @RequestBody UpdateKbFolderRequest request) {
+        return ApiResponse.ok(kbFolderService.rename(
+                requireId(principal), kbId, folderId, request.name()));
+    }
+
+    @DeleteMapping("/kbs/{id}/folders/{folderId}")
+    public ApiResponse<Void> deleteFolder(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("folderId") Long folderId) {
+        kbFolderService.delete(requireId(principal), kbId, folderId);
+        return ApiResponse.ok();
+    }
+
+    @PatchMapping("/kbs/{id}/documents/{documentId}/folder")
+    public ApiResponse<KbDocumentResponse> moveDocument(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") Long kbId,
+            @PathVariable("documentId") Long documentId,
+            @RequestBody MoveKbDocumentRequest request) {
+        return ApiResponse.ok(knowledgeBaseService.moveDocument(
+                requireId(principal), kbId, documentId, request.folderId()));
     }
 
     @DeleteMapping("/kbs/{id}/documents/{documentId}")

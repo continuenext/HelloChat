@@ -11,6 +11,8 @@ public record KbDocumentResponse(
         String errorMessage,
         int chunkCount,
         int version,
-        String createdAt
+        String createdAt,
+        Long folderId,
+        String folderPath
 ) {
 }

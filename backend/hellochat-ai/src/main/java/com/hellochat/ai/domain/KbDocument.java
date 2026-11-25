@@ -18,6 +18,7 @@ public class KbDocument {
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
     private Long kbId;
+    private Long folderId;
     private String title;
     private String fileName;
     private String sourceType;
@@ -37,6 +38,8 @@ public class KbDocument {
     public void setId(Long id) { this.id = id; }
     public Long getKbId() { return kbId; }
     public void setKbId(Long kbId) { this.kbId = kbId; }
+    public Long getFolderId() { return folderId; }
+    public void setFolderId(Long folderId) { this.folderId = folderId; }
     public String getTitle() { return title; }
     public void setTitle(String title) { this.title = title; }
     public String getFileName() { return fileName; }

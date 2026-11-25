@@ -43,6 +43,7 @@ public class AiChatService {
     private final ChatClient chatClient;
     private final RagService ragService;
     private final KnowledgeBaseService knowledgeBaseService;
+    private final KbScopeService kbScopeService;
     private final SkillService skillService;
     private final AiTools aiTools;
     private final AiMemoryStore memoryStore;
@@ -58,6 +59,7 @@ public class AiChatService {
     public AiChatService(ChatClient chatClient,
                          RagService ragService,
                          KnowledgeBaseService knowledgeBaseService,
+                         KbScopeService kbScopeService,
                          SkillService skillService,
                          AiTools aiTools,
                          AiMemoryStore memoryStore,
@@ -71,6 +73,7 @@ public class AiChatService {
         this.chatClient = chatClient;
         this.ragService = ragService;
         this.knowledgeBaseService = knowledgeBaseService;
+        this.kbScopeService = kbScopeService;
         this.skillService = skillService;
         this.aiTools = aiTools;
         this.memoryStore = memoryStore;
@@ -201,9 +204,11 @@ public class AiChatService {
 
         List<AiChatTurn> history = memoryStore.history(userId, sessionId, 20);
         String retrievalQuery = rewriteQuery(message, history);
-        List<AiCitation> citations = knowledgeBaseService.searchForUser(userId, retrievalQuery, 4);
-        if (citations.isEmpty()) {
-            // 兼容内置 FAQ / 旧文字知识；新文档统一走知识库权限检索
+        KbScopeService.ResolvedScope scope = kbScopeService.resolve(userId, sessionId);
+        List<AiCitation> citations = ragService.searchInDocuments(
+                retrievalQuery, scope.documentIds(), 4);
+        if (citations.isEmpty() && scope.defaultScope()) {
+            // 只有默认范围才兼容内置 FAQ；用户显式选了目录时不能越过范围
             citations = ragService.searchWithCitations(retrievalQuery);
         }
         String system = buildSystemPrompt(citations);
@@ -216,7 +221,9 @@ public class AiChatService {
                 .system(prepared.system())
                 .user(prepared.prompt())
                 .tools(aiTools)
-                .toolContext(java.util.Map.of("userId", prepared.userId()));
+                .toolContext(java.util.Map.of(
+                        "userId", prepared.userId(),
+                        "sessionId", prepared.sessionId()));
         ToolCallback[] mcpCallbacks = mcpToolCatalog.callbacks();
         if (mcpCallbacks.length > 0) {
             spec = spec.toolCallbacks(mcpCallbacks);

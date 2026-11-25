@@ -15,13 +15,13 @@ import java.util.List;
 public class AiTools {
 
     private final RagService ragService;
-    private final KnowledgeBaseService knowledgeBaseService;
+    private final KbScopeService kbScopeService;
     private final SkillService skillService;
 
-    public AiTools(RagService ragService, KnowledgeBaseService knowledgeBaseService,
+    public AiTools(RagService ragService, KbScopeService kbScopeService,
                    SkillService skillService) {
         this.ragService = ragService;
-        this.knowledgeBaseService = knowledgeBaseService;
+        this.kbScopeService = kbScopeService;
         this.skillService = skillService;
     }
 
@@ -33,6 +33,7 @@ public class AiTools {
             return "知识库当前未启用";
         }
         Long userId = null;
+        String sessionId = "default";
         if (toolContext != null) {
             Object value = toolContext.getContext().get("userId");
             if (value instanceof Number number) {
@@ -44,16 +45,24 @@ public class AiTools {
                     // fall back to legacy search
                 }
             }
+            Object session = toolContext.getContext().get("sessionId");
+            if (session != null && !session.toString().isBlank()) {
+                sessionId = session.toString();
+            }
         }
-        List<String> hits = userId == null
-                ? List.of()
-                : knowledgeBaseService.searchForUser(userId, query, 4)
-                        .stream().map(citation -> citation.snippet()).toList();
-        if (hits.isEmpty()) {
+        List<String> hits = List.of();
+        boolean defaultScope = false;
+        if (userId != null) {
+            KbScopeService.ResolvedScope scope = kbScopeService.resolve(userId, sessionId);
+            defaultScope = scope.defaultScope();
+            hits = ragService.searchInDocuments(query, scope.documentIds(), 4)
+                    .stream().map(citation -> citation.snippet()).toList();
+        }
+        if (hits.isEmpty() && defaultScope) {
             hits = ragService.search(query);
         }
         if (hits.isEmpty()) {
-            return "知识库没有找到相关内容";
+            return "当前检索范围内没有找到相关内容";
         }
         StringBuilder builder = new StringBuilder("知识库检索结果：\n");
         for (int i = 0; i < hits.size(); i++) {

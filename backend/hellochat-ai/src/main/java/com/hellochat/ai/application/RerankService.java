@@ -144,7 +144,7 @@ public class RerankService {
         return new AiCitation(
                 citation.title(), citation.snippet(), score,
                 citation.documentId(), citation.kbId(), citation.pageNo(),
-                citation.sectionTitle(), citation.chunkId());
+                citation.sectionTitle(), citation.chunkId(), citation.folderPath());
     }
 
     private record Ranked(AiCitation citation, double score) {

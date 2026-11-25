@@ -256,6 +256,11 @@
   let kbDocStatuses = new Map();
   let kbCache = new Map();
   let kbGroups = [];
+  let kbFolderTree = [];
+  let kbSelectedFolderId = null;
+  let kbDocuments = [];
+  let aiScope = null;
+  let aiScopeLoading = false;
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -401,6 +406,10 @@
     momentSearchResults = [];
     momentSearchQuery = '';
     mobileContentOpen = false;
+    aiScope = null;
+    aiScopeLoading = false;
+    kbFolderTree = [];
+    kbSelectedFolderId = null;
     state.loggedIn = false;
     state.chats = [];
     state.moments = [];
@@ -1361,6 +1370,7 @@
     // AI 历史按用户从后端加载，避免同一浏览器切换账号时看到上一个账号的对话
     local.aiMessages = defaultAiMessages();
     await refreshAiHistory().catch(() => {});
+    await refreshAiScope().catch(() => {});
     saveLocal();
     rebuildChats();
     render();
@@ -1721,11 +1731,11 @@
           '</div>' +
         '</div>' +
         '<div class="chat-actions">' +
-          '<button class="icon-btn" data-action="call" data-mode="voice" title="语音通话（演示）"><svg><use href="#i-phone"/></svg></button>' +
-          '<button class="icon-btn" data-action="call" data-mode="video" title="视频通话（演示）"><svg><use href="#i-video"/></svg></button>' +
           (chat.type === 'ai'
-            ? '<button class="icon-btn" data-action="open-kb-manager" title="AI 知识库"><svg><use href="#i-more"/></svg></button>'
-            : '<button class="icon-btn" data-action="toggle-detail" title="聊天信息"><svg><use href="#i-more"/></svg></button>') +
+            ? '<button class="icon-btn" data-action="open-kb-manager" title="管理知识库"><svg><use href="#i-book"/></svg></button>'
+            : '<button class="icon-btn" data-action="call" data-mode="voice" title="语音通话（演示）"><svg><use href="#i-phone"/></svg></button>' +
+              '<button class="icon-btn" data-action="call" data-mode="video" title="视频通话（演示）"><svg><use href="#i-video"/></svg></button>' +
+              '<button class="icon-btn" data-action="toggle-detail" title="聊天信息"><svg><use href="#i-more"/></svg></button>') +
         '</div>' +
       '</header>' +
       '<div class="messages' + (selecting ? ' selecting' : '') + '" id="messages">' + messagesHtml(chat) + '</div>' +
@@ -1738,6 +1748,7 @@
           (selectedCount ? '' : ' disabled') + '>删除</button>' +
       '</div>' +
       '<div class="composer">' +
+        (chat.type === 'ai' ? aiScopeRowHtml() : '') +
         '<div class="composer-tools">' +
           '<button class="tool-btn" data-action="tool-emoji" title="表情">🙂</button>' +
           '<button class="tool-btn" data-action="send-image" title="发送图片"><svg><use href="#i-image"/></svg></button>' +
@@ -1755,6 +1766,38 @@
             (mute.muted ? ' disabled' : '') + '><svg><use href="#i-send"/></svg></button>' +
         '</div>' +
       '</div>' +
+    '</div>';
+  }
+
+  function aiScopeLabel() {
+    if (!aiScope) return '知识库范围加载中…';
+    const items = aiScope.items || [];
+    if (!items.length) return '不使用知识库';
+    if (aiScope.defaultScope) {
+      return '默认范围 · ' + items.length + ' 个知识库';
+    }
+    if (items.length === 1) {
+      const item = items[0];
+      if (item.wholeKb) return item.kbName || ('知识库 ' + item.kbId);
+      const names = (item.folders || []).map((folder) => folder.name).filter(Boolean);
+      return (item.kbName || '知识库') + (names.length ? ' / ' + names.join('、') : '');
+    }
+    return items.length + ' 个知识库';
+  }
+
+  function aiScopeRowHtml() {
+    const label = aiScopeLabel();
+    return '<div class="ai-scope-row">' +
+      '<button type="button" class="ai-scope-chip" data-action="open-kb-scope" title="选择本次检索范围">' +
+        '<svg><use href="#i-book"/></svg>' +
+        '<span class="ai-scope-label">' + esc(label) + '</span>' +
+        '<span class="ai-scope-edit">更改</span>' +
+      '</button>' +
+      (aiScope && !aiScope.defaultScope
+        ? '<button type="button" class="ai-scope-reset" data-action="reset-kb-scope">恢复默认</button>'
+        : '') +
+      (aiScope && aiScope.defaultScope
+        ? '<span class="ai-scope-badge">默认</span>' : '') +
     '</div>';
   }
 
@@ -1856,9 +1899,11 @@
     return '<div class="ai-citations"><div class="ai-citations-title">参考资料</div>' +
       citations.map((citation, index) => {
         const location = captureCitationLocation(citation);
+        const title = (citation.folderPath ? citation.folderPath + ' / ' : '')
+          + (citation.title || '知识库');
         return '<div class="ai-citation" title="' + esc(citation.snippet || '') + '">' +
           '<span class="ai-citation-index">' + (index + 1) + '</span>' +
-          '<span class="ai-citation-title">' + esc(citation.title || '知识库') +
+          '<span class="ai-citation-title" title="' + esc(title) + '">' + esc(title) +
           (location ? ' · ' + esc(location) : '') + '</span>' +
         '</div>';
       }).join('') + '</div>';
@@ -2137,6 +2182,141 @@
     return kb.visibility === 'PRIVATE' ? '全局 · 私有' : '全局 · 公开';
   }
 
+  function kbScopeShort(scope) {
+    if (scope === 'PERSONAL') return '个人';
+    if (scope === 'GROUP') return '群';
+    return '全局';
+  }
+
+  function scopeFolderRows(folders, kbId, selected, wholeKb, depth) {
+    return (folders || []).map((folder) => {
+      const checked = selected.has(String(folder.id));
+      return '<label class="kb-scope-folder" style="padding-left:' + (14 + depth * 16) + 'px">' +
+          '<input type="checkbox" class="kb-scope-folder-box" data-kb="' + kbId +
+            '" data-folder="' + folder.id + '"' +
+            (checked ? ' checked' : '') + (wholeKb ? ' disabled' : '') + '>' +
+          '<span class="kb-scope-folder-name">' + esc(folder.name) + '</span>' +
+          '<span class="kb-scope-count">' + Number(folder.documentCount || 0) + '</span>' +
+        '</label>' +
+        scopeFolderRows(folder.children || [], kbId, selected, wholeKb, depth + 1);
+    }).join('');
+  }
+
+  async function openKbScopePicker() {
+    let tree;
+    try {
+      [tree] = await Promise.all([
+        window.HCApi.request('/ai/kb-tree'),
+        aiScope ? Promise.resolve() : refreshAiScope()
+      ]);
+    } catch (e) {
+      handleLoadError(e);
+      return;
+    }
+    if (!aiScope) {
+      toast('知识库范围加载失败，请稍后重试');
+      return;
+    }
+    const selectedByKb = new Map();
+    for (const item of aiScope.items || []) {
+      selectedByKb.set(String(item.kbId), item);
+    }
+    const groups = (tree || []).map((kb) => {
+      const selected = selectedByKb.get(String(kb.kbId));
+      const wholeKb = Boolean(selected && selected.wholeKb);
+      const folderIds = new Set(((selected && selected.folders) || []).map((folder) => String(folder.id)));
+      const hasFolders = (kb.folders || []).length > 0;
+      return '<div class="kb-scope-group" data-kb="' + kb.kbId + '">' +
+          '<label class="kb-scope-kb-row">' +
+            '<input type="checkbox" class="kb-scope-kb" data-kb="' + kb.kbId + '"' +
+              (wholeKb ? ' checked' : '') + '>' +
+            '<span class="kb-scope-kb-name">' + esc(kb.kbName) + '</span>' +
+            '<span class="tag gray">' + esc(kbScopeShort(kb.scope)) + '</span>' +
+            '<span class="kb-scope-kb-hint">' + (wholeKb ? '整个知识库' : (hasFolders ? '选择目录或整个库' : '整个知识库')) + '</span>' +
+          '</label>' +
+          (hasFolders
+            ? '<div class="kb-scope-folders">' +
+                scopeFolderRows(kb.folders, kb.kbId, folderIds, wholeKb, 0) + '</div>'
+            : '') +
+        '</div>';
+    }).join('');
+    openModal(
+      '<h3>选择本次检索范围</h3>' +
+      '<div class="kb-scope-tip">默认范围：我的知识库 + 全局公开库；群知识库需要手动选择。' +
+        '取消勾选全部知识库表示本次不使用知识库。</div>' +
+      '<div class="kb-scope-actions">' +
+        '<button class="btn-soft" type="button" data-action="kb-scope-select-all">全选可读</button>' +
+        '<button class="btn-soft" type="button" data-action="kb-scope-clear">清空</button>' +
+        (aiScope && !aiScope.defaultScope
+          ? '<button class="btn-soft" type="button" data-action="reset-kb-scope">恢复默认</button>' : '') +
+      '</div>' +
+      '<form id="kbScopeForm" class="kb-scope-form">' +
+        '<div class="kb-scope-list">' +
+          (groups || '<div class="empty" style="padding:18px">暂无可读知识库</div>') +
+        '</div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-soft" type="button" data-action="modal-close">取消</button>' +
+          '<button class="btn-primary" type="submit">确定</button>' +
+        '</div>' +
+      '</form>'
+    );
+  }
+
+  function setScopeAll(checked) {
+    const boxes = document.querySelectorAll('#kbScopeForm .kb-scope-kb');
+    boxes.forEach((box) => {
+      box.checked = checked;
+      const group = box.closest('.kb-scope-group');
+      if (!group) return;
+      group.querySelectorAll('.kb-scope-folder-box').forEach((folderBox) => {
+        folderBox.disabled = checked;
+        if (checked) folderBox.checked = false;
+      });
+    });
+  }
+
+  async function saveAiScope(form) {
+    const items = [];
+    form.querySelectorAll('.kb-scope-group').forEach((group) => {
+      const kbId = Number(group.dataset.kb);
+      const wholeBox = group.querySelector('.kb-scope-kb');
+      if (wholeBox && wholeBox.checked) {
+        items.push({ kbId, folderIds: [] });
+        return;
+      }
+      const folderIds = [...group.querySelectorAll('.kb-scope-folder-box:checked')]
+        .map((box) => Number(box.dataset.folder));
+      if (folderIds.length) items.push({ kbId, folderIds });
+    });
+    const button = form.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      aiScope = await window.HCApi.request('/ai/chat/scope', {
+        method: 'PUT',
+        body: { sessionId: 'default', items }
+      });
+      closeModal();
+      renderMain();
+      toast(items.length ? '检索范围已更新' : '已设为不使用知识库');
+    } catch (e) {
+      handleLoadError(e);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function resetAiScope() {
+    try {
+      await window.HCApi.request('/ai/chat/scope?sessionId=default', { method: 'DELETE' });
+      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=default');
+      closeModal();
+      renderMain();
+      toast('已恢复默认检索范围');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
   async function openKbManager() {
     if (kbPollTimer) {
       clearTimeout(kbPollTimer);
@@ -2259,11 +2439,56 @@
       }
     }
     try {
-      const documents = await window.HCApi.request('/ai/kbs/' + kbId + '/documents');
-      renderKbDetail(documents || []);
+      const [documents, folders] = await Promise.all([
+        window.HCApi.request('/ai/kbs/' + kbId + '/documents'),
+        window.HCApi.request('/ai/kbs/' + kbId + '/folders').catch(() => [])
+      ]);
+      kbFolderTree = folders || [];
+      kbDocuments = documents || [];
+      if (kbSelectedFolderId && !findKbFolder(kbFolderTree, kbSelectedFolderId)) {
+        kbSelectedFolderId = null;
+      }
+      renderKbDetail(kbDocuments);
     } catch (e) {
       handleLoadError(e);
     }
+  }
+
+  function findKbFolder(folders, folderId) {
+    for (const folder of folders || []) {
+      if (String(folder.id) === String(folderId)) return folder;
+      const found = findKbFolder(folder.children || [], folderId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function kbFolderSubtreeIds(folders, folderId) {
+    const target = findKbFolder(folders, folderId);
+    if (!target) return new Set();
+    const ids = new Set();
+    const walk = (node) => {
+      ids.add(String(node.id));
+      (node.children || []).forEach(walk);
+    };
+    walk(target);
+    return ids;
+  }
+
+  function kbFolderTreeHtml(folders, depth) {
+    return (folders || []).map((folder) => {
+      const active = String(kbSelectedFolderId || '') === String(folder.id);
+      return '<div class="kb-folder-node">' +
+        '<button type="button" class="kb-folder-row' + (active ? ' active' : '') + '" ' +
+          'data-action="kb-folder-open" data-folder="' + folder.id + '" ' +
+          'style="padding-left:' + (10 + depth * 14) + 'px">' +
+          '<span class="kb-folder-icon">' + ((folder.children || []).length ? '▾' : '📁') + '</span>' +
+          '<span class="kb-folder-name">' + esc(folder.name) + '</span>' +
+          '<span class="kb-folder-count">' + Number(folder.documentCount || 0) + '</span>' +
+        '</button>' +
+        kbFolderTreeHtml(folder.children || [], depth + 1) +
+      '</div>';
+    }).join('');
   }
 
   function renderKbDetail(documents) {
@@ -2280,8 +2505,17 @@
       kbDocStatuses.set(id, document.status);
     });
     const canWrite = Boolean(kbCurrent.canWrite);
-    const rows = documents.length
-      ? documents.map((document) => {
+    const selectedFolder = kbSelectedFolderId
+      ? findKbFolder(kbFolderTree, kbSelectedFolderId) : null;
+    const selectedPath = selectedFolder ? selectedFolder.path : '';
+    const subtreeIds = selectedFolder
+      ? kbFolderSubtreeIds(kbFolderTree, kbSelectedFolderId) : null;
+    const visibleDocuments = selectedFolder
+      ? documents.filter((document) => document.folderId != null
+          && subtreeIds.has(String(document.folderId)))
+      : documents;
+    const rows = visibleDocuments.length
+      ? visibleDocuments.map((document) => {
           const busy = document.status === 'PENDING' || document.status === 'PROCESSING';
           return '<div class="kb-doc-row"><div class="kb-doc-main">' +
             '<div class="kb-doc-title">' + esc(document.title) + ' ' + kbStatusTag(document.status) +
@@ -2289,7 +2523,8 @@
             '<div class="kb-doc-sub">' + esc(document.sourceType) + ' · ' +
               esc(formatBytes(document.sizeBytes || 0)) + ' · ' +
               Number(document.chunkCount || 0) + ' 个切片 · ' +
-              esc(formatListTime(document.createdAt)) + '</div>' +
+              esc(formatListTime(document.createdAt)) +
+              (document.folderPath ? ' · 📁 ' + esc(document.folderPath) : '') + '</div>' +
             (document.errorMessage
               ? '<div class="kb-doc-error">' + esc(document.errorMessage) + '</div>' : '') +
             '</div><div class="kb-doc-actions">' +
@@ -2297,43 +2532,78 @@
                 '" data-doc="' + document.id + '">切片</button>' +
               '<button class="btn-soft" data-action="kb-doc-versions" data-kb="' + kbCurrent.id +
                 '" data-doc="' + document.id + '" data-name="' + esc(document.title) + '">版本</button>' +
-              (canWrite ? '<button class="btn-soft" data-action="kb-doc-reindex" data-kb="' + kbCurrent.id +
+              (canWrite ? '<button class="btn-soft" data-action="kb-doc-move" data-kb="' + kbCurrent.id +
+                '" data-doc="' + document.id + '" data-name="' + esc(document.title) + '">移动</button>' +
+                '<button class="btn-soft" data-action="kb-doc-reindex" data-kb="' + kbCurrent.id +
                 '" data-doc="' + document.id + '"' + (busy ? ' disabled' : '') + '>重建索引</button>' +
                 '<button class="btn-soft danger" data-action="kb-doc-delete" data-kb="' + kbCurrent.id +
                 '" data-doc="' + document.id + '">删除</button>' : '') +
             '</div></div>';
         }).join('')
-      : '<div class="empty" style="padding:18px">还没有文档，上传一个吧</div>';
+      : '<div class="empty" style="padding:18px">' +
+          (selectedFolder ? '这个文件夹还没有文档' : '还没有文档，上传一个吧') + '</div>';
     const busy = documents.some((document) =>
       document.status === 'PENDING' || document.status === 'PROCESSING');
+    const treeHtml = kbFolderTreeHtml(kbFolderTree, 0);
+    const folderPanel =
+      '<aside class="kb-folder-tree">' +
+        '<div class="kb-folder-tree-head"><span>文件夹</span>' +
+          (canWrite
+            ? '<button type="button" class="kb-folder-add" data-action="kb-folder-create" ' +
+              'title="新建文件夹">＋</button>' : '') +
+        '</div>' +
+        '<button type="button" class="kb-folder-row kb-folder-root' +
+          (selectedFolder ? '' : ' active') + '" data-action="kb-folder-open" data-folder="">' +
+          '<span class="kb-folder-icon">📚</span><span class="kb-folder-name">全部文档</span>' +
+          '<span class="kb-folder-count">' + documents.length + '</span></button>' +
+        treeHtml +
+        (selectedFolder && canWrite
+          ? '<div class="kb-folder-tree-actions">' +
+              '<button type="button" class="btn-soft" data-action="kb-folder-rename" ' +
+                'data-folder="' + selectedFolder.id + '" data-name="' + esc(selectedFolder.name) + '">重命名</button>' +
+              '<button type="button" class="btn-soft danger" data-action="kb-folder-delete" ' +
+                'data-folder="' + selectedFolder.id + '" data-name="' + esc(selectedFolder.name) + '">删除</button>' +
+            '</div>' : '') +
+      '</aside>';
+    const uploadFolderLabel = selectedFolder
+      ? '上传到：' + (selectedPath || selectedFolder.name)
+      : '上传到：根目录';
+    const mainPanel =
+      '<section class="kb-folder-main">' +
+        (canWrite
+          ? '<form id="kbUploadForm" data-kb="' + kbCurrent.id + '" data-folder="' +
+              (selectedFolder ? selectedFolder.id : '') + '" class="kb-upload-form">' +
+              '<div class="kb-upload-folder">' + esc(uploadFolderLabel) + '</div>' +
+              '<div class="field"><label>选择文档</label>' +
+                '<input id="kbFileInput" name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
+              '<div class="field"><label>文档标题（可选）</label>' +
+                '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
+              '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
+            '</form>'
+          : '<div class="kb-hint" style="margin-bottom:10px">你对该知识库只有检索权限。</div>') +
+        (busy ? '<div class="kb-busy-banner"><span class="kb-spinner"></span>' +
+          '文档正在后台解析和生成向量，页面会自动刷新；状态变为「可用」后即可检索。</div>' : '') +
+        '<div id="kbDocList" class="kb-doc-list">' + rows + '</div>' +
+        '<form id="kbSearchForm" data-kb="' + kbCurrent.id + '" class="kb-search-form">' +
+          '<div class="kb-search-row"><input name="query" maxlength="2000" placeholder="测试检索这个知识库">' +
+          '<button class="btn-soft" type="submit">检索测试</button></div>' +
+          '<div id="kbSearchResults" class="kb-search-results"></div>' +
+        '</form>' +
+      '</section>';
     openModal(
       '<h3>知识库 · ' + esc(kbCurrent.name) + '</h3>' +
       '<div class="kb-toolbar">' +
         '<button class="btn-soft" type="button" data-action="open-kb-manager">返回列表</button>' +
         '<span class="tag ' + (kbCurrent.scope === 'PERSONAL' ? 'gray' : '') + '">' +
           esc(kbScopeLabel(kbCurrent)) + '</span>' +
+        (selectedFolder
+          ? '<span class="kb-folder-path">' + esc(selectedPath || selectedFolder.name) + '</span>' : '') +
         (kbCurrent.canManage
           ? '<button class="btn-soft" type="button" data-action="open-kb-acl" data-kb="' + kbCurrent.id +
             '" data-name="' + esc(kbCurrent.name) + '">成员权限</button>' : '') +
         '<span class="kb-hint">支持 PDF / DOCX / MD / TXT（扫描版 PDF 自动 OCR），单文件不超过 20MB</span>' +
       '</div>' +
-      (canWrite
-        ? '<form id="kbUploadForm" data-kb="' + kbCurrent.id + '" class="kb-upload-form">' +
-            '<div class="field"><label>选择文档</label>' +
-              '<input id="kbFileInput" name="file" type="file" accept=".pdf,.docx,.md,.txt" required></div>' +
-            '<div class="field"><label>文档标题（可选）</label>' +
-              '<input name="title" maxlength="200" placeholder="不填则使用文件名"></div>' +
-            '<div class="modal-actions"><button class="btn-primary" type="submit">上传并入库</button></div>' +
-          '</form>'
-        : '<div class="kb-hint" style="margin-bottom:10px">你对该知识库只有检索权限。</div>') +
-      (busy ? '<div class="kb-busy-banner"><span class="kb-spinner"></span>' +
-        '文档正在后台解析和生成向量，页面会自动刷新；状态变为「可用」后即可检索。</div>' : '') +
-      '<div id="kbDocList" class="kb-doc-list">' + rows + '</div>' +
-      '<form id="kbSearchForm" data-kb="' + kbCurrent.id + '" class="kb-search-form">' +
-        '<div class="kb-search-row"><input name="query" maxlength="2000" placeholder="测试检索这个知识库">' +
-        '<button class="btn-soft" type="submit">检索测试</button></div>' +
-        '<div id="kbSearchResults" class="kb-search-results"></div>' +
-      '</form>' +
+      '<div class="kb-folder-layout">' + folderPanel + mainPanel + '</div>' +
       '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>'
     );
     if (busy) scheduleKbPoll();
@@ -2346,11 +2616,101 @@
       if (!kbCurrent || !$('#kbDocList')) return;
       try {
         const documents = await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/documents');
-        renderKbDetail(documents || []);
+        kbDocuments = documents || [];
+        renderKbDetail(kbDocuments);
       } catch (e) {
         // 轮询失败保持当前页面，下一次操作再重试
       }
     }, 2500);
+  }
+
+  function openKbFolder(folderId) {
+    kbSelectedFolderId = folderId ? String(folderId) : null;
+    renderKbDetail(kbDocuments);
+  }
+
+  async function createKbFolder() {
+    if (!kbCurrent) return;
+    const name = prompt('新建文件夹名称');
+    if (!name || !name.trim()) return;
+    try {
+      const created = await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/folders', {
+        method: 'POST',
+        body: { name: name.trim(), parentId: kbSelectedFolderId ? Number(kbSelectedFolderId) : null }
+      });
+      kbSelectedFolderId = String(created.id);
+      await openKbDetail(kbCurrent.id, kbCurrent.name);
+      toast('文件夹已创建');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function renameKbFolder(folderId, currentName) {
+    if (!kbCurrent) return;
+    const name = prompt('重命名文件夹', currentName || '');
+    if (!name || !name.trim() || name.trim() === currentName) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/folders/' + folderId, {
+        method: 'PATCH', body: { name: name.trim() }
+      });
+      await openKbDetail(kbCurrent.id, kbCurrent.name);
+      toast('文件夹已重命名');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteKbFolder(folderId, name) {
+    if (!kbCurrent) return;
+    if (!confirm('删除文件夹「' + name + '」？请先移走其中的文档和子文件夹。')) return;
+    try {
+      await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/folders/' + folderId,
+        { method: 'DELETE' });
+      kbSelectedFolderId = null;
+      await openKbDetail(kbCurrent.id, kbCurrent.name);
+      toast('文件夹已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function kbFolderOptions(folders, depth) {
+    return (folders || []).map((folder) =>
+      '<option value="' + folder.id + '">' +
+        '&nbsp;'.repeat(depth * 2) + esc(folder.path || folder.name) +
+      '</option>' +
+      kbFolderOptions(folder.children || [], depth + 1)).join('');
+  }
+
+  function openKbDocMove(kbId, documentId, name) {
+    openModal(
+      '<h3>移动文档</h3>' +
+      '<form id="kbMoveDocForm" data-kb="' + kbId + '" data-doc="' + documentId + '">' +
+        '<div class="kb-hint" style="margin-bottom:10px">' + esc(name || '') + '</div>' +
+        '<div class="field"><label>目标文件夹</label>' +
+          '<select name="folderId"><option value="">根目录</option>' +
+            kbFolderOptions(kbFolderTree, 0) + '</select></div>' +
+        '<div class="modal-actions">' +
+          '<button class="btn-soft" type="button" data-action="modal-close">取消</button>' +
+          '<button class="btn-primary" type="submit">移动</button>' +
+        '</div>' +
+      '</form>'
+    );
+  }
+
+  async function submitKbMove(form) {
+    const folderValue = form.querySelector('select[name="folderId"]');
+    const folderId = folderValue && folderValue.value ? Number(folderValue.value) : null;
+    try {
+      await window.HCApi.request(
+        '/ai/kbs/' + form.dataset.kb + '/documents/' + form.dataset.doc + '/folder',
+        { method: 'PATCH', body: { folderId } });
+      await openKbDetail(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
+      toast('文档已移动');
+    } catch (e) {
+      handleLoadError(e);
+    }
   }
 
   async function submitKbUpload(form) {
@@ -2364,6 +2724,7 @@
     data.append('file', file);
     const title = form.querySelector('input[name="title"]');
     if (title && title.value.trim()) data.append('title', title.value.trim());
+    if (form.dataset.folder) data.append('folderId', form.dataset.folder);
     const submit = form.querySelector('button[type="submit"]');
     if (submit) {
       submit.disabled = true;
@@ -2484,6 +2845,7 @@
     data.append('file', file);
     const title = form.querySelector('input[name="title"]');
     if (title && title.value.trim()) data.append('title', title.value.trim());
+    if (form.dataset.folder) data.append('folderId', form.dataset.folder);
     const submit = form.querySelector('button[type="submit"]');
     if (submit) {
       submit.disabled = true;
@@ -3577,6 +3939,22 @@
     } catch (e) {
       // AI 未启用/网络失败时保留本地演示消息
     }
+  }
+
+  async function refreshAiScope() {
+    if (aiScopeLoading) return aiScope;
+    aiScopeLoading = true;
+    try {
+      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=default');
+    } catch (e) {
+      aiScope = null;
+    } finally {
+      aiScopeLoading = false;
+      if (view === 'chats' && activeChat() && activeChat().type === 'ai') {
+        renderMain();
+      }
+    }
+    return aiScope;
   }
 
   async function sendAiMessage(chat, text) {
@@ -5741,11 +6119,38 @@
       case 'open-kb-manager':
         openKbManager();
         break;
+      case 'open-kb-scope':
+        openKbScopePicker();
+        break;
+      case 'reset-kb-scope':
+        resetAiScope();
+        break;
+      case 'kb-scope-select-all':
+        setScopeAll(true);
+        break;
+      case 'kb-scope-clear':
+        setScopeAll(false);
+        break;
       case 'open-kb':
         openKbDetail(element.dataset.kb, element.dataset.name);
         break;
       case 'delete-kb':
         deleteKnowledgeBase(element.dataset.kb, element.dataset.name);
+        break;
+      case 'kb-folder-open':
+        openKbFolder(element.dataset.folder);
+        break;
+      case 'kb-folder-create':
+        createKbFolder();
+        break;
+      case 'kb-folder-rename':
+        renameKbFolder(element.dataset.folder, element.dataset.name);
+        break;
+      case 'kb-folder-delete':
+        deleteKbFolder(element.dataset.folder, element.dataset.name);
+        break;
+      case 'kb-doc-move':
+        openKbDocMove(element.dataset.kb, element.dataset.doc, element.dataset.name);
         break;
       case 'kb-doc-delete':
         deleteKbDocument(element.dataset.kb, element.dataset.doc);
@@ -5915,6 +6320,14 @@
       submitKbSearch(form);
       return;
     }
+    if (form.id === 'kbScopeForm') {
+      saveAiScope(form);
+      return;
+    }
+    if (form.id === 'kbMoveDocForm') {
+      submitKbMove(form);
+      return;
+    }
     if (form.id === 'kbVersionForm') {
       submitKbVersion(form);
       return;
@@ -5948,6 +6361,27 @@
 
   function handleChange(event) {
     const element = event.target;
+    if (element && element.classList.contains('kb-scope-kb')) {
+      const group = element.closest('.kb-scope-group');
+      if (group) {
+        group.querySelectorAll('.kb-scope-folder-box').forEach((folderBox) => {
+          folderBox.disabled = element.checked;
+          if (element.checked) folderBox.checked = false;
+        });
+      }
+      return;
+    }
+    if (element && element.classList.contains('kb-scope-folder-box')) {
+      const group = element.closest('.kb-scope-group');
+      const wholeBox = group ? group.querySelector('.kb-scope-kb') : null;
+      if (element.checked && wholeBox) {
+        wholeBox.checked = false;
+        group.querySelectorAll('.kb-scope-folder-box').forEach((folderBox) => {
+          folderBox.disabled = false;
+        });
+      }
+      return;
+    }
     if (element && element.id === 'momentImageInput') {
       uploadMomentImages(element);
       return;

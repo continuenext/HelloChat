@@ -1309,3 +1309,107 @@ html[data-theme="dark"] .login-card {
 .friend-tag-row { display: flex; align-items: center; gap: 8px; }
 .friend-tag-row .check-row { flex: 1; }
 .friend-tag-row .btn-soft.sm { padding: 5px 10px; font-size: 11px; flex: none; }
+
+/* AI 检索范围与知识库文件夹 */
+.ai-scope-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 0 8px; flex-wrap: wrap;
+}
+.ai-scope-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel-2); color: var(--text);
+  font-size: 11px; cursor: pointer;
+}
+.ai-scope-chip:hover { border-color: var(--primary); }
+.ai-scope-chip svg { width: 14px; height: 14px; color: var(--primary); flex: none; }
+.ai-scope-label {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(70vw, 420px);
+}
+.ai-scope-edit { color: var(--primary); flex: none; }
+.ai-scope-badge { font-size: 10px; color: var(--muted); }
+.ai-scope-reset {
+  margin-left: auto; border: 0; background: transparent;
+  color: var(--muted); font-size: 11px; cursor: pointer;
+}
+.ai-scope-reset:hover { color: var(--primary); }
+
+.kb-folder-layout {
+  display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px;
+}
+.kb-folder-tree {
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel-2); padding: 8px;
+  max-height: 430px; overflow: auto;
+}
+.kb-folder-tree-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 6px 8px; font-size: 11px; color: var(--muted);
+}
+.kb-folder-add {
+  width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); color: var(--text); cursor: pointer; line-height: 1;
+}
+.kb-folder-add:hover { border-color: var(--primary); color: var(--primary); }
+.kb-folder-node { display: flex; flex-direction: column; }
+.kb-folder-row {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); font-size: 12px;
+  cursor: pointer; text-align: left;
+}
+.kb-folder-row:hover { background: rgba(79, 124, 255, .06); }
+.kb-folder-row.active {
+  background: rgba(79, 124, 255, .12); color: var(--primary); font-weight: 600;
+}
+.kb-folder-root { font-weight: 600; margin-bottom: 2px; }
+.kb-folder-icon { width: 14px; flex: none; font-size: 10px; }
+.kb-folder-name {
+  flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.kb-folder-count { font-size: 10px; color: var(--muted); flex: none; }
+.kb-folder-tree-actions {
+  display: flex; gap: 4px; flex-wrap: wrap;
+  padding: 8px 4px 2px; margin-top: 6px; border-top: 1px solid var(--line);
+}
+.kb-folder-path { font-size: 11px; color: var(--muted); }
+.kb-folder-main { min-width: 0; }
+.kb-upload-folder { font-size: 11px; color: var(--primary); margin-bottom: 8px; }
+
+.kb-scope-tip {
+  font-size: 11px; color: var(--muted);
+  line-height: 1.6; margin-bottom: 10px;
+}
+.kb-scope-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.kb-scope-list {
+  max-height: min(52vh, 460px); overflow: auto;
+  border: 1px solid var(--line); border-radius: 12px;
+  padding: 6px; background: var(--panel-2);
+}
+.kb-scope-group { padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.kb-scope-group:last-child { border-bottom: 0; }
+.kb-scope-kb-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px; font-size: 13px; cursor: pointer; flex-wrap: wrap;
+}
+.kb-scope-kb-name { font-weight: 600; }
+.kb-scope-kb-hint { margin-left: auto; font-size: 10px; color: var(--muted); }
+.kb-scope-folders { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
+.kb-scope-folder {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 8px; border-radius: 8px;
+  font-size: 12px; color: var(--muted); cursor: pointer;
+}
+.kb-scope-folder:hover { background: rgba(79, 124, 255, .06); }
+.kb-scope-folder-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-scope-count { margin-left: auto; font-size: 10px; color: var(--muted); }
+.kb-scope-form .modal-actions { margin-top: 12px; }
+
+@media (max-width: 640px) {
+  .kb-folder-layout { grid-template-columns: 1fr; }
+  .kb-folder-tree { max-height: 220px; }
+  .ai-scope-label { max-width: 55vw; }
+}
