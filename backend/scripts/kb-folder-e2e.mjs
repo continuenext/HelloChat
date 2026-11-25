@@ -118,6 +118,19 @@ check('范围外文档不被引用', !(outsideChat.json?.data?.citations || [])
   .some((c) => String(c.title || '').includes('outside-test-')),
   JSON.stringify(outsideChat.json?.data?.citations));
 
+const parentScope = await api('PUT', '/ai/chat/scope', token, {
+  sessionId: 'folder-e2e', items: [{ kbId, folderIds: [folderId] }]
+});
+check('选择父目录成功', parentScope.json?.data?.items?.[0]?.folders?.[0]?.id === folderId,
+  JSON.stringify(parentScope.json));
+const parentChat = await api('POST', '/ai/chat', token, {
+  sessionId: 'folder-e2e',
+  message: '请仅根据我选择的知识库回答：' + marker + ' 是什么？'
+});
+check('父目录包含子目录文档', (parentChat.json?.data?.citations || [])
+  .some((c) => String(c.title || '').includes('folder-test-')),
+  JSON.stringify(parentChat.json?.data?.citations));
+
 const moved = await api('PATCH', '/ai/kbs/' + kbId + '/documents/' + docId + '/folder', token,
   { folderId: folderId });
 check('移动文档到父目录', moved.json?.data?.folderId === folderId, JSON.stringify(moved.json));
