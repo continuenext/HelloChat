@@ -1630,6 +1630,11 @@
     if (!box) return;
     const query = listQuery.toLowerCase();
 
+    if (view === 'ai') {
+      renderAiConversationList();
+      return;
+    }
+
     if (view === 'chats') {
       const chats = state.chats.filter((chat) => {
         if (!query) return true;
