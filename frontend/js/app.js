@@ -4289,6 +4289,13 @@
     try {
       await window.HCApi.request('/ai/history?sessionId=default', { method: 'DELETE' });
       local.aiMessages = defaultAiMessages();
+      // state.chats 里的 AI 会话缓存仍引用旧数组，必须一起换掉，
+      // 否则清空后新消息只进了 local.aiMessages，界面要重进才刷新。
+      const aiChat = state.chats.find((item) => item.type === 'ai');
+      if (aiChat) {
+        aiChat.messages = local.aiMessages;
+        aiChat.unread = 0;
+      }
       saveLocal();
       closeModal();
       refreshMessages();
@@ -6606,6 +6613,8 @@
   async function resetDemo() {
     if (!confirm('确定重置本地演示数据吗？AI 对话与头像会恢复默认，不影响账号、聊天和朋友圈。')) return;
     local.aiMessages = defaultAiMessages();
+    const aiChat = state.chats.find((item) => item.type === 'ai');
+    if (aiChat) aiChat.messages = local.aiMessages;
     local.meEmoji = '🐳';
     local.notifications = true;
     saveLocal();
