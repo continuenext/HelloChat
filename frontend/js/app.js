@@ -2317,7 +2317,7 @@
       } else if (value.startsWith('kb:')) {
         aiScope = await window.HCApi.request('/ai/chat/scope', {
           method: 'PUT',
-          body: { sessionId: 'default', items: [{ kbId: Number(value.slice(3)), folderIds: [] }] }
+          body: { sessionId: 'default', items: [{ kbId: value.slice(3), folderIds: [] }] }
         });
       } else if (value.startsWith('folder:')) {
         const [, kbId, folderId] = value.split(':');
@@ -2325,7 +2325,7 @@
           method: 'PUT',
           body: {
             sessionId: 'default',
-            items: [{ kbId: Number(kbId), folderIds: [Number(folderId)] }]
+            items: [{ kbId, folderIds: [folderId] }]
           }
         });
       }
@@ -2651,7 +2651,7 @@
           description: String(data.get('description') || '').trim(),
           visibility: String(data.get('visibility') || 'PUBLIC'),
           scope,
-          groupId: scope === 'GROUP' ? Number(groupId) : null
+          groupId: scope === 'GROUP' ? groupId : null
         }
       });
       toast('知识库已创建');
@@ -2894,7 +2894,7 @@
     try {
       const created = await window.HCApi.request('/ai/kbs/' + kbCurrent.id + '/folders', {
         method: 'POST',
-        body: { name: name.trim(), parentId: kbSelectedFolderId ? Number(kbSelectedFolderId) : null }
+        body: { name: name.trim(), parentId: kbSelectedFolderId || null }
       });
       kbSelectedFolderId = String(created.id);
       await refreshKbPage(kbCurrent.id);
@@ -2959,7 +2959,7 @@
 
   async function submitKbMove(form) {
     const folderValue = form.querySelector('select[name="folderId"]');
-    const folderId = folderValue && folderValue.value ? Number(folderValue.value) : null;
+    const folderId = folderValue && folderValue.value ? folderValue.value : null;
     try {
       await window.HCApi.request(
         '/ai/kbs/' + form.dataset.kb + '/documents/' + form.dataset.doc + '/folder',
