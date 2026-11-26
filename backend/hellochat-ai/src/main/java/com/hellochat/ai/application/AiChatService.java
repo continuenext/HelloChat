@@ -36,7 +36,6 @@ public class AiChatService {
 
     private static final Logger log = LoggerFactory.getLogger(AiChatService.class);
     private static final Pattern SESSION_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,64}");
-    private static final String DEFAULT_SESSION = "default";
     private static final String FALLBACK_ANSWER =
             "AI 模型暂不可用（当前模型或额度未配置）。请检查 AI_API_KEY / AI_CHAT_MODEL 配置后重试。";
 
@@ -46,7 +45,7 @@ public class AiChatService {
     private final KbScopeService kbScopeService;
     private final SkillService skillService;
     private final AiTools aiTools;
-    private final AiMemoryStore memoryStore;
+    private final AiConversationService conversationService;
     private final McpToolCatalog mcpToolCatalog;
     private final AiUsageService aiUsageService;
     private final ContentModerationService moderationService;
@@ -62,7 +61,7 @@ public class AiChatService {
                          KbScopeService kbScopeService,
                          SkillService skillService,
                          AiTools aiTools,
-                         AiMemoryStore memoryStore,
+                         AiConversationService conversationService,
                          McpToolCatalog mcpToolCatalog,
                          AiUsageService aiUsageService,
                          ContentModerationService moderationService,
@@ -76,7 +75,7 @@ public class AiChatService {
         this.kbScopeService = kbScopeService;
         this.skillService = skillService;
         this.aiTools = aiTools;
-        this.memoryStore = memoryStore;
+        this.conversationService = conversationService;
         this.mcpToolCatalog = mcpToolCatalog;
         this.aiUsageService = aiUsageService;
         this.moderationService = moderationService;
@@ -89,6 +88,7 @@ public class AiChatService {
 
     public AiChatResponse chat(Long userId, AiChatRequest request) {
         Prepared prepared = prepare(userId, request);
+        conversationService.appendUser(userId, prepared.sessionId(), prepared.userMessage());
         long start = System.nanoTime();
         String outcome = "ok";
         try {
@@ -98,13 +98,15 @@ public class AiChatService {
                 throw new IllegalStateException("empty model response");
             }
             recordChatUsage(usageOf(response));
-            persist(userId, prepared.sessionId(), prepared.userMessage(), answer);
+            conversationService.appendAssistant(userId, prepared.sessionId(), answer,
+                    prepared.citations(), true);
             return new AiChatResponse(prepared.sessionId(), answer, true, prepared.citations());
         } catch (Exception ex) {
             outcome = "fallback";
             fallbackCounter.increment();
             log.warn("AI chat model failed: model={}, error={}", modelName, ex.getMessage());
-            persist(userId, prepared.sessionId(), prepared.userMessage(), FALLBACK_ANSWER);
+            conversationService.appendAssistant(userId, prepared.sessionId(), FALLBACK_ANSWER,
+                    prepared.citations(), false);
             return new AiChatResponse(prepared.sessionId(), FALLBACK_ANSWER, false, prepared.citations());
         } finally {
             Timer.builder("hellochat.ai.chat")
@@ -120,6 +122,7 @@ public class AiChatService {
      */
     public AiStream stream(Long userId, AiChatRequest request) {
         Prepared prepared = prepare(userId, request);
+        conversationService.appendUser(userId, prepared.sessionId(), prepared.userMessage());
         Flux<String> tokens = Flux.defer(() -> {
             StringBuilder answer = new StringBuilder();
             AtomicBoolean persisted = new AtomicBoolean(false);
@@ -150,7 +153,13 @@ public class AiChatService {
                                 recordChatUsage(usageRef.get());
                             }
                             String value = answer.length() == 0 ? FALLBACK_ANSWER : answer.toString();
-                            persist(userId, prepared.sessionId(), prepared.userMessage(), value);
+                            try {
+                                conversationService.appendAssistant(userId, prepared.sessionId(), value,
+                                        prepared.citations(), !failed.get());
+                            } catch (Exception ex) {
+                                log.warn("AI assistant message persist failed: conversationId={}, error={}",
+                                        prepared.sessionId(), ex.getMessage());
+                            }
                         }
                     });
         });
@@ -159,11 +168,13 @@ public class AiChatService {
 
     public AiHistoryResponse history(Long userId, String sessionId) {
         String session = normalizeSession(sessionId);
-        return new AiHistoryResponse(session, memoryStore.history(userId, session, 50));
+        conversationService.requireOwned(userId, session);
+        return new AiHistoryResponse(session, conversationService.historyTurns(userId, session, 50));
     }
 
     public void clearHistory(Long userId, String sessionId) {
-        memoryStore.clear(userId, normalizeSession(sessionId));
+        String session = normalizeSession(sessionId);
+        conversationService.clearMessages(userId, session);
     }
 
     public AiStatusResponse status() {
@@ -206,7 +217,8 @@ public class AiChatService {
         moderationService.check(message);
         rateLimitService.check("rl:ai_chat:" + userId, 20, Duration.ofMinutes(1));
 
-        List<AiChatTurn> history = memoryStore.history(userId, sessionId, 20);
+        conversationService.requireOwned(userId, sessionId);
+        List<AiChatTurn> history = conversationService.historyTurns(userId, sessionId, 20);
         String retrievalQuery = rewriteQuery(message, history);
         KbScopeService.ResolvedScope scope = kbScopeService.resolve(userId, sessionId);
         List<AiCitation> citations = ragService.searchInDocuments(
@@ -233,11 +245,6 @@ public class AiChatService {
             spec = spec.toolCallbacks(mcpCallbacks);
         }
         return spec;
-    }
-
-    private void persist(Long userId, String sessionId, String userMessage, String answer) {
-        memoryStore.append(userId, sessionId, "user", userMessage);
-        memoryStore.append(userId, sessionId, "assistant", answer);
     }
 
     private String textOf(ChatResponse response) {
@@ -268,7 +275,7 @@ public class AiChatService {
 
     private String normalizeSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
-            return DEFAULT_SESSION;
+            throw new BizException(ErrorCode.BAD_REQUEST, "请选择 AI 会话");
         }
         String value = sessionId.trim();
         if (!SESSION_PATTERN.matcher(value).matches()) {

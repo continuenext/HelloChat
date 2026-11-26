@@ -21,6 +21,9 @@ const reg = await api('POST', '/auth/register', null,
   { username: 'mykb_' + suffix, password: 'mykbpass123', nickname: 'MyKB' });
 check('注册', reg.json?.code === 0, JSON.stringify(reg.json));
 const token = reg.json.data.accessToken;
+const conv = await api('POST', '/ai/conversations', token, { title: 'My Knowledge E2E' });
+const conversationId = conv.json?.data?.id;
+check('创建 AI 会话', Boolean(conversationId), JSON.stringify(conv.json));
 
 const first = await api('GET', '/ai/my-knowledge', token);
 check('自动创建我的知识库', first.json?.data?.length === 1
@@ -47,9 +50,9 @@ const tooDeep = await api('POST', '/ai/kbs/' + kbId + '/folders', token,
   { name: '第4级', parentId });
 check('第4级被拒绝', tooDeep.status === 400, String(tooDeep.status) + ' ' + JSON.stringify(tooDeep.json));
 
-const clear = await api('DELETE', '/ai/history?sessionId=default', token);
+const clear = await api('DELETE', '/ai/history?sessionId=' + conversationId, token);
 check('清空 AI 历史成功', clear.json?.code === 0, JSON.stringify(clear.json));
-const history = await api('GET', '/ai/history?sessionId=default', token);
+const history = await api('GET', '/ai/history?sessionId=' + conversationId, token);
 check('清空后历史为空', (history.json?.data?.turns || []).length === 0, JSON.stringify(history.json));
 
 console.log('\n结果: ' + pass + ' / ' + (pass + fail));

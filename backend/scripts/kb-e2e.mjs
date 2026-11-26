@@ -60,6 +60,8 @@ async function waitReady(token, kbId, docId, timeout = 60000) {
 
 const adminToken = await login('demo001', 'demo123456');
 const normalToken = await register('kb_user_' + Date.now());
+const normalConv = await api('POST', '/ai/conversations', normalToken, { title: 'KB E2E' });
+const conversationId = normalConv.json?.data?.id;
 const suffix = Date.now();
 const kbName = 'E2E 知识库 ' + suffix;
 const marker = 'HC-RAINBOW-' + suffix;
@@ -113,7 +115,7 @@ try {
     JSON.stringify(normalSearch.json?.data));
 
   const chat = await api('POST', '/ai/chat', normalToken, {
-    sessionId: 'kb-e2e', message: '彩虹计划的内部代号是什么？'
+    sessionId: conversationId, message: '彩虹计划的内部代号是什么？'
   });
   check('AI 回答带知识库引用',
     (chat.json?.data?.citations || []).some((citation) =>
@@ -127,10 +129,10 @@ try {
   }
 
   await api('POST', '/ai/chat', normalToken, {
-    sessionId: 'rewrite-' + suffix, message: '彩虹计划是什么？'
+    sessionId: conversationId, message: '彩虹计划是什么？'
   });
   const followUp = await api('POST', '/ai/chat', normalToken, {
-    sessionId: 'rewrite-' + suffix, message: '它呢？'
+    sessionId: conversationId, message: '它呢？'
   });
   check('追问会结合上一轮问题做检索改写',
     (followUp.json?.data?.citations || []).some((citation) =>

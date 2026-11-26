@@ -21,7 +21,7 @@ async function api(method, path, token, body) {
   return { status: res.status, json: await res.json().catch(() => null) };
 }
 
-async function streamChat(token, message) {
+async function streamChat(token, conversationId, message) {
   const res = await fetch(BASE + '/api/v1/ai/chat/stream', {
     method: 'POST',
     headers: {
@@ -29,7 +29,7 @@ async function streamChat(token, message) {
       Accept: 'text/event-stream',
       Authorization: 'Bearer ' + token
     },
-    body: JSON.stringify({ sessionId: 'stream-e2e', message })
+    body: JSON.stringify({ sessionId: conversationId, message })
   });
   if (!res.ok) {
     return { events: [], text: '', status: res.status };
@@ -64,6 +64,13 @@ const adminLogin = await api('POST', '/auth/login', null, {
 });
 const adminToken = adminLogin.json?.data?.accessToken || token;
 
+const createdConversation = await api('POST', '/ai/conversations', token, { title: 'AI E2E' });
+const conversationId = createdConversation.json?.data?.id;
+check('创建 AI 会话', Boolean(conversationId), JSON.stringify(createdConversation.json));
+const conversations = await api('GET', '/ai/conversations', token);
+check('会话列表包含新会话', (conversations.json?.data || [])
+  .some((item) => String(item.id) === String(conversationId)), JSON.stringify(conversations.json));
+
 try {
   const status = await api('GET', '/ai/status', token);
   check('AI 状态可用', status.json?.data?.enabled === true, JSON.stringify(status.json?.data));
@@ -91,7 +98,7 @@ try {
     JSON.stringify(search.json?.data));
 
   const chat = await api('POST', '/ai/chat', token, {
-    sessionId: 'e2e', message: '红包会不会超发？'
+    sessionId: conversationId, message: '红包会不会超发？'
   });
   check('AI 对话返回非空', chat.json?.code === 0 && Boolean(chat.json?.data?.answer),
     JSON.stringify(chat.json?.data));
@@ -104,7 +111,7 @@ try {
     console.log('WARN  当前模型不可用，已返回降级提示');
   }
 
-  const stream = await streamChat(token, '用一句话介绍 HelloChat');
+  const stream = await streamChat(token, conversationId, '用一句话介绍 HelloChat');
   check('SSE 包含 meta/delta/done',
     stream.events.includes('meta') && stream.events.includes('delta') && stream.events.includes('done'),
     JSON.stringify(stream.events));
@@ -124,24 +131,24 @@ try {
 
   if (REQUIRE_MCP) {
     const calc = await api('POST', '/ai/chat', token, {
-      sessionId: 'mcp', message: '请调用 MCP 计算器工具计算 (12345*6789)+42，只回答最终数字'
+      sessionId: conversationId, message: '请调用 MCP 计算器工具计算 (12345*6789)+42，只回答最终数字'
     });
     check('MCP 工具调用成功', (calc.json?.data?.answer || '').includes('83810247'),
       calc.json?.data?.answer);
   }
 
-  const history = await api('GET', '/ai/history?sessionId=e2e', token);
+  const history = await api('GET', '/ai/history?sessionId=' + conversationId, token);
   const roles = (history.json?.data?.turns || []).map((t) => t.role);
   check('对话记忆包含 user/assistant',
     roles.includes('user') && roles.includes('assistant'), JSON.stringify(roles));
 
   const blocked = await api('POST', '/ai/chat', token, {
-    sessionId: 'e2e', message: '这是诈骗内容'
+    sessionId: conversationId, message: '这是诈骗内容'
   });
   check('AI 输入敏感词被拒绝', blocked.status === 400, String(blocked.status));
 
   const anonymous = await api('POST', '/ai/chat', null, {
-    sessionId: 'e2e', message: 'hi'
+    sessionId: conversationId, message: 'hi'
   });
   check('AI 接口需要登录', anonymous.status === 401, String(anonymous.status));
 } catch (error) {

@@ -2,8 +2,12 @@ package com.hellochat.ai.api;
 
 import com.hellochat.ai.api.dto.AiChatRequest;
 import com.hellochat.ai.api.dto.AiChatResponse;
+import com.hellochat.ai.api.dto.AiConversationMessageResponse;
+import com.hellochat.ai.api.dto.AiConversationResponse;
 import com.hellochat.ai.api.dto.AiHistoryResponse;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
+import com.hellochat.ai.api.dto.CreateAiConversationRequest;
+import com.hellochat.ai.api.dto.UpdateAiConversationRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
 import com.hellochat.ai.api.dto.AiStatusResponse;
 import com.hellochat.ai.api.dto.AiUsageResponse;
@@ -24,6 +28,7 @@ import com.hellochat.ai.api.dto.KbUpdateRequest;
 import com.hellochat.ai.api.dto.MoveKbDocumentRequest;
 import com.hellochat.ai.api.dto.UpdateKbFolderRequest;
 import com.hellochat.ai.application.AiChatService;
+import com.hellochat.ai.application.AiConversationService;
 import com.hellochat.ai.application.AiUsageService;
 import com.hellochat.ai.application.KbFolderService;
 import com.hellochat.ai.application.KbScopeService;
@@ -60,17 +65,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AiController {
 
     private final AiChatService aiChatService;
+    private final AiConversationService aiConversationService;
     private final KnowledgeBaseService knowledgeBaseService;
     private final KbFolderService kbFolderService;
     private final KbScopeService kbScopeService;
     private final AiUsageService aiUsageService;
 
     public AiController(AiChatService aiChatService,
+                        AiConversationService aiConversationService,
                         KnowledgeBaseService knowledgeBaseService,
                         KbFolderService kbFolderService,
                         KbScopeService kbScopeService,
                         AiUsageService aiUsageService) {
         this.aiChatService = aiChatService;
+        this.aiConversationService = aiConversationService;
         this.knowledgeBaseService = knowledgeBaseService;
         this.kbFolderService = kbFolderService;
         this.kbScopeService = kbScopeService;
@@ -143,6 +151,56 @@ public class AiController {
         }
     }
 
+    @GetMapping("/conversations")
+    public ApiResponse<List<AiConversationResponse>> conversations(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        return ApiResponse.ok(aiConversationService.list(requireId(principal), limit));
+    }
+
+    @PostMapping("/conversations")
+    public ApiResponse<AiConversationResponse> createConversation(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody(required = false) CreateAiConversationRequest request) {
+        return ApiResponse.ok(aiConversationService.create(requireId(principal),
+                request == null ? null : request.title()));
+    }
+
+    @PatchMapping("/conversations/{id}")
+    public ApiResponse<AiConversationResponse> renameConversation(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId,
+            @Valid @RequestBody UpdateAiConversationRequest request) {
+        return ApiResponse.ok(aiConversationService.rename(
+                requireId(principal), conversationId, request.title()));
+    }
+
+    @DeleteMapping("/conversations/{id}")
+    public ApiResponse<Void> deleteConversation(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId) {
+        aiConversationService.delete(requireId(principal), conversationId);
+        return ApiResponse.ok();
+    }
+
+    @GetMapping("/conversations/{id}/messages")
+    public ApiResponse<List<AiConversationMessageResponse>> conversationMessages(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId,
+            @RequestParam(value = "limit", defaultValue = "50") int limit,
+            @RequestParam(value = "beforeId", required = false) Long beforeId) {
+        return ApiResponse.ok(aiConversationService.messages(
+                requireId(principal), conversationId, limit, beforeId));
+    }
+
+    @DeleteMapping("/conversations/{id}/messages")
+    public ApiResponse<Void> clearConversationMessages(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId) {
+        aiConversationService.clearMessages(requireId(principal), conversationId);
+        return ApiResponse.ok();
+    }
+
     @GetMapping("/history")
     public ApiResponse<AiHistoryResponse> history(
             @AuthenticationPrincipal UserPrincipal principal,
@@ -161,22 +219,28 @@ public class AiController {
     @GetMapping("/chat/scope")
     public ApiResponse<KbScopeResponse> chatScope(
             @AuthenticationPrincipal UserPrincipal principal,
-            @RequestParam(value = "sessionId", defaultValue = "default") String sessionId) {
-        return ApiResponse.ok(kbScopeService.get(requireId(principal), sessionId));
+            @RequestParam("sessionId") String sessionId) {
+        Long userId = requireId(principal);
+        aiConversationService.requireOwned(userId, sessionId);
+        return ApiResponse.ok(kbScopeService.get(userId, sessionId));
     }
 
     @PutMapping("/chat/scope")
     public ApiResponse<KbScopeResponse> saveChatScope(
             @AuthenticationPrincipal UserPrincipal principal,
             @Valid @RequestBody KbScopeRequest request) {
-        return ApiResponse.ok(kbScopeService.save(requireId(principal), request));
+        Long userId = requireId(principal);
+        aiConversationService.requireOwned(userId, request.sessionId());
+        return ApiResponse.ok(kbScopeService.save(userId, request));
     }
 
     @DeleteMapping("/chat/scope")
     public ApiResponse<Void> resetChatScope(
             @AuthenticationPrincipal UserPrincipal principal,
-            @RequestParam(value = "sessionId", defaultValue = "default") String sessionId) {
-        kbScopeService.reset(requireId(principal), sessionId);
+            @RequestParam("sessionId") String sessionId) {
+        Long userId = requireId(principal);
+        aiConversationService.requireOwned(userId, sessionId);
+        kbScopeService.reset(userId, sessionId);
         return ApiResponse.ok();
     }
 

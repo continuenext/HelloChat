@@ -129,8 +129,10 @@ try {
 
     let chatHit = null;
     if (EVAL_CHAT) {
+      const evalConversation = await api('POST', '/ai/conversations', token,
+        { title: 'RAG Eval ' + i });
       const chat = await api('POST', '/ai/chat', token, {
-        sessionId: 'rag-eval-' + suffix + '-' + i,
+        sessionId: evalConversation.json?.data?.id,
         message: item.query
       });
       const chatCitations = chat.json?.data?.citations || [];

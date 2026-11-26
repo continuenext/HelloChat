@@ -234,7 +234,7 @@
     blacklistUsers: [],
     moments: [],
     wallet: { balanceCents: 0, loaded: false },
-    activeChat: 'c_ai',
+    activeChat: null,
     settings: { notifications: local.notifications !== false }
   };
 
@@ -265,6 +265,12 @@
   let knowledgeError = '';
   let aiScope = null;
   let aiScopeLoading = false;
+  let aiConversations = [];
+  let aiConversationId = null;
+  let aiMessages = [];
+  let aiConversationsLoading = false;
+  let aiMessagesLoading = false;
+  let aiSending = false;
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -412,6 +418,12 @@
     mobileContentOpen = false;
     aiScope = null;
     aiScopeLoading = false;
+    aiConversations = [];
+    aiConversationId = null;
+    aiMessages = [];
+    aiConversationsLoading = false;
+    aiMessagesLoading = false;
+    aiSending = false;
     kbFolderTree = [];
     kbSelectedFolderId = null;
     personalKbs = [];
@@ -677,9 +689,9 @@
 
   function rebuildChats() {
     const serverChats = server.conversations.map(conversationToChat);
-    state.chats = [buildAiChat(), ...serverChats];
+    state.chats = serverChats;
     if (!state.chats.some((chat) => chat.id === state.activeChat)) {
-      state.activeChat = serverChats.length ? serverChats[0].id : 'c_ai';
+      state.activeChat = serverChats.length ? serverChats[0].id : null;
     }
     applyPresenceToChats();
   }
@@ -1377,8 +1389,6 @@
     startSessionWatchers();
     // AI 历史按用户从后端加载，避免同一浏览器切换账号时看到上一个账号的对话
     local.aiMessages = defaultAiMessages();
-    await refreshAiHistory().catch(() => {});
-    await refreshAiScope().catch(() => {});
     saveLocal();
     rebuildChats();
     render();
@@ -1452,7 +1462,7 @@
     if (view === 'moments') cls += ' mode-moments';
     if (view === 'settings' || view === 'knowledge') cls += ' mode-settings';
     if (detailOpen && view === 'chats') cls += ' detail-open';
-    if (mobileContentOpen && (view === 'chats' || view === 'contacts')) {
+    if (mobileContentOpen && (view === 'chats' || view === 'contacts' || view === 'ai')) {
       cls += ' mobile-content-open';
     }
     $('#app').className = cls;
@@ -1480,7 +1490,7 @@
   }
 
   function railActiveView() {
-    if (view === 'knowledge') return 'ai';
+    if (view === 'knowledge' || view === 'ai') return 'ai';
     if (view === 'chats') {
       const chat = activeChat();
       return chat && chat.type === 'ai' ? 'ai' : 'chats';
@@ -1534,6 +1544,10 @@
   /* ---------------- 渲染：列表 ---------------- */
   function renderListPanel() {
     if (view === 'moments' || view === 'settings' || view === 'knowledge') return;
+    if (view === 'ai') {
+      renderAiListPanel();
+      return;
+    }
     const isContacts = view === 'contacts';
     $('#listTitle').textContent = isContacts ? '通讯录' : '消息';
     $('#listSub').textContent = isContacts
@@ -1547,6 +1561,55 @@
       : '<svg><use href="#i-plus"/></svg><span>发起群聊</span>';
     $('#listAction').title = isContacts ? '添加好友' : '发起群聊';
     renderListContent();
+  }
+
+  function renderAiListPanel() {
+    $('#listTitle').textContent = 'AI 对话';
+    $('#listSub').textContent = '每个会话独立记忆和知识库范围';
+    const input = $('#listSearch');
+    input.placeholder = '搜索 AI 对话';
+    input.value = listQuery;
+    $('#listAction').innerHTML = '<svg><use href="#i-plus"/></svg><span>新对话</span>';
+    $('#listAction').title = '新建 AI 对话';
+    renderAiConversationList();
+  }
+
+  function renderAiConversationList() {
+    const box = $('#listContent');
+    if (!box) return;
+    if (aiConversationsLoading) {
+      box.innerHTML = '<div class="ai-list-loading"><span class="kb-spinner"></span>加载对话…</div>';
+      return;
+    }
+    const query = listQuery.toLowerCase();
+    const conversations = aiConversations.filter((item) =>
+      !query || String(item.title || '').toLowerCase().includes(query)
+        || String(item.preview || '').toLowerCase().includes(query));
+    if (!conversations.length) {
+      box.innerHTML = '<div class="empty" style="padding:24px 14px">' +
+        '<div class="empty-icon">✨</div>' +
+        (query ? '没有匹配的对话' : '还没有 AI 对话') +
+        (query ? '' : '<div style="margin-top:12px">' +
+          '<button class="btn-soft" data-action="new-ai-conversation">开始新对话</button></div>') +
+        '</div>';
+      return;
+    }
+    box.innerHTML = conversations.map((item) => {
+      const active = String(item.id) === String(aiConversationId);
+      return '<div class="chat-item ai-conv-item' + (active ? ' active' : '') + '" ' +
+          'data-action="open-ai-conversation" data-conv="' + esc(item.id) + '">' +
+          '<div class="ai-conv-icon">✦</div>' +
+          '<div class="chat-main">' +
+            '<div class="chat-row"><span class="chat-name">' + esc(item.title || '新对话') + '</span>' +
+              '<span class="chat-time">' +
+                esc(formatListTime(item.lastMessageAt || item.createdAt)) + '</span></div>' +
+            '<div class="chat-row"><span class="chat-preview">' +
+              esc(item.preview || '开始新的对话') + '</span></div>' +
+          '</div>' +
+          '<button class="ai-conv-more" type="button" data-action="ai-conv-menu" ' +
+            'data-conv="' + esc(item.id) + '" title="会话操作">⋯</button>' +
+        '</div>';
+    }).join('');
   }
 
   function previewOf(chat) {
@@ -1662,6 +1725,10 @@
       main.innerHTML = settingsViewHtml();
     } else if (view === 'knowledge') {
       main.innerHTML = knowledgeViewHtml();
+    } else if (view === 'ai') {
+      main.innerHTML = aiViewHtml();
+      const box = $('#aiMessages');
+      if (box) box.scrollTop = box.scrollHeight;
     }
   }
 
@@ -1781,6 +1848,7 @@
   }
 
   function aiScopeLabel() {
+    if (!aiConversationId) return '知识库：未选择';
     if (!aiScope) return '知识库：加载中…';
     const items = aiScope.items || [];
     if (!items.length) return '知识库：不使用';
@@ -2250,6 +2318,14 @@
   }
 
   async function openKbScopePicker() {
+    if (!aiConversationId) {
+      try {
+        await ensureAiConversation();
+      } catch (e) {
+        handleLoadError(e);
+        return;
+      }
+    }
     let tree;
     try {
       [tree] = await Promise.all([
@@ -2302,29 +2378,32 @@
   }
 
   async function saveAiScope(form) {
+    if (!aiConversationId) return;
     const choice = form.querySelector('input[name="kbScopeChoice"]:checked');
     const value = choice ? choice.value : 'default';
     const button = form.querySelector('button[type="submit"]');
     if (button) button.disabled = true;
     try {
       if (value === 'default') {
-        await window.HCApi.request('/ai/chat/scope?sessionId=default', { method: 'DELETE' });
-        aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=default');
+        await window.HCApi.request('/ai/chat/scope?sessionId=' +
+          encodeURIComponent(aiConversationId), { method: 'DELETE' });
+        aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
+          encodeURIComponent(aiConversationId));
       } else if (value === 'none') {
         aiScope = await window.HCApi.request('/ai/chat/scope', {
-          method: 'PUT', body: { sessionId: 'default', items: [] }
+          method: 'PUT', body: { sessionId: aiConversationId, items: [] }
         });
       } else if (value.startsWith('kb:')) {
         aiScope = await window.HCApi.request('/ai/chat/scope', {
           method: 'PUT',
-          body: { sessionId: 'default', items: [{ kbId: value.slice(3), folderIds: [] }] }
+          body: { sessionId: aiConversationId, items: [{ kbId: value.slice(3), folderIds: [] }] }
         });
       } else if (value.startsWith('folder:')) {
         const [, kbId, folderId] = value.split(':');
         aiScope = await window.HCApi.request('/ai/chat/scope', {
           method: 'PUT',
           body: {
-            sessionId: 'default',
+            sessionId: aiConversationId,
             items: [{ kbId, folderIds: [folderId] }]
           }
         });
@@ -2340,9 +2419,12 @@
   }
 
   async function resetAiScope() {
+    if (!aiConversationId) return;
     try {
-      await window.HCApi.request('/ai/chat/scope?sessionId=default', { method: 'DELETE' });
-      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=default');
+      await window.HCApi.request('/ai/chat/scope?sessionId=' +
+        encodeURIComponent(aiConversationId), { method: 'DELETE' });
+      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
+        encodeURIComponent(aiConversationId));
       closeModal();
       renderMain();
       toast('已恢复默认检索范围');
@@ -4191,6 +4273,362 @@
     }
   }
 
+  function aiConversationById(id) {
+    return aiConversations.find((item) => String(item.id) === String(id)) || null;
+  }
+
+  function currentAiConversation() {
+    return aiConversationId ? aiConversationById(aiConversationId) : null;
+  }
+
+  function aiConversationTitle() {
+    const conversation = currentAiConversation();
+    return conversation && conversation.title ? conversation.title : 'AI 助手';
+  }
+
+  function aiMessageRowHtml(message) {
+    const role = message.role === 'user' ? 'user' : 'assistant';
+    const roleLabel = role === 'user' ? '我' : 'AI';
+    if (role === 'assistant' && message.thinking) {
+      return '<div class="ai-msg assistant"><div class="ai-role">AI</div>' +
+        '<div class="ai-bubble ai-thinking">正在思考' +
+        '<span class="typing"><span></span><span></span><span></span></span></div></div>';
+    }
+    const content = esc(message.content || '').replace(/\n/g, '<br>');
+    const fallback = message.modelAvailable === false
+      ? '<div class="ai-fallback-tag">模型暂不可用，已返回降级提示</div>' : '';
+    return '<div class="ai-msg ' + role + '">' +
+      '<div class="ai-role">' + roleLabel + '</div>' +
+      '<div class="ai-bubble">' + content + fallback +
+        citationHtml(message.citations) + '</div></div>';
+  }
+
+  function aiEmptyHtml() {
+    return '<div class="ai-empty">' +
+      '<div class="ai-empty-icon">✦</div>' +
+      '<h3>开始一个新的对话</h3>' +
+      '<p>选择知识库后可以只在自己的资料里提问；每个对话独立记忆和范围。</p>' +
+      '<div class="ai-suggestions">' +
+        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
+          'data-prompt="帮我整理一份 408 考研的复习计划">整理 408 复习计划</button>' +
+        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
+          'data-prompt="用三句话介绍一下 HelloChat 的架构">介绍 HelloChat 架构</button>' +
+        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
+          'data-prompt="帮我把下面这段聊天整理成会议纪要：">整理会议纪要</button>' +
+      '</div></div>';
+  }
+
+  function aiMessagesHtmlView() {
+    if (aiMessagesLoading) {
+      return '<div class="ai-list-loading"><span class="kb-spinner"></span>加载对话…</div>';
+    }
+    if (!aiMessages.length) return aiEmptyHtml();
+    return aiMessages.map(aiMessageRowHtml).join('');
+  }
+
+  function aiViewHtml() {
+    const conversation = currentAiConversation();
+    const title = aiConversationTitle();
+    const subtitle = conversation
+      ? '独立记忆 · ' + esc(aiScopeLabel()) + ' · 流式回答'
+      : '新对话 · 选择知识库后提问';
+    return '<div class="chat-view ai-workspace">' +
+      '<header class="chat-head">' +
+        '<div class="chat-head-left">' +
+          '<button class="icon-btn mobile-back" data-action="ai-back-to-list" aria-label="返回会话列表">‹</button>' +
+          '<div class="who"><div class="who-text"><div class="who-name">' + esc(title) + '</div>' +
+            '<div class="who-sub">' + subtitle + '</div></div></div>' +
+        '</div>' +
+        '<div class="chat-actions">' +
+          (conversation
+            ? '<button class="icon-btn" data-action="rename-ai-conversation" title="重命名对话">' +
+              '<svg><use href="#i-edit"/></svg></button>' : '') +
+          '<button class="icon-btn" data-action="open-ai-settings" title="AI 设置">' +
+            '<svg><use href="#i-more"/></svg></button>' +
+        '</div>' +
+      '</header>' +
+      '<div class="messages ai-messages" id="aiMessages">' + aiMessagesHtmlView() + '</div>' +
+      '<div class="composer ai-composer">' +
+        aiScopeRowHtml() +
+        '<div class="composer-box">' +
+          '<textarea id="aiInput" rows="1" maxlength="4000" ' +
+            'placeholder="' + (aiSending ? 'AI 正在回答…' : '输入问题，Enter 发送 · Shift+Enter 换行') + '"' +
+            (aiSending ? ' disabled' : '') + '></textarea>' +
+          '<button class="send-btn" data-action="send-ai" title="发送"' +
+            (aiSending ? ' disabled' : '') + '><svg><use href="#i-send"/></svg></button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderAiMessagesOnly() {
+    const box = $('#aiMessages');
+    if (!box) return;
+    box.innerHTML = aiMessagesHtmlView();
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function loadAiConversations() {
+    aiConversationsLoading = true;
+    if (view === 'ai') render();
+    try {
+      aiConversations = await window.HCApi.request('/ai/conversations?limit=50') || [];
+      if (aiConversationId && !aiConversationById(aiConversationId)) {
+        aiConversationId = null;
+        aiMessages = [];
+        aiScope = null;
+      }
+      if (!aiConversationId && aiConversations.length) {
+        aiConversationId = String(aiConversations[0].id);
+        await loadAiConversationData(aiConversationId);
+      } else if (aiConversationId) {
+        await loadAiConversationData(aiConversationId);
+      } else {
+        aiMessages = [];
+        aiScope = null;
+      }
+    } catch (e) {
+      handleLoadError(e);
+    } finally {
+      aiConversationsLoading = false;
+      if (view === 'ai') render();
+    }
+  }
+
+  async function loadAiConversationData(conversationId) {
+    aiMessagesLoading = true;
+    const [messages, scope] = await Promise.all([
+      window.HCApi.request('/ai/conversations/' + encodeURIComponent(conversationId) + '/messages?limit=100'),
+      window.HCApi.request('/ai/chat/scope?sessionId=' + encodeURIComponent(conversationId))
+        .catch(() => null)
+    ]);
+    aiMessages = (messages || []).map((message) => ({
+      id: String(message.id),
+      role: message.role,
+      content: message.content || '',
+      citations: message.citations || [],
+      modelAvailable: message.modelAvailable !== false,
+      createdAt: message.createdAt,
+      thinking: false
+    }));
+    aiScope = scope || null;
+    aiMessagesLoading = false;
+  }
+
+  async function openAiConversation(conversationId) {
+    aiConversationId = String(conversationId);
+    mobileContentOpen = true;
+    aiMessagesLoading = true;
+    aiScope = null;
+    if (view === 'ai') render();
+    try {
+      await loadAiConversationData(aiConversationId);
+    } catch (e) {
+      handleLoadError(e);
+      aiMessages = [];
+    } finally {
+      aiMessagesLoading = false;
+      if (view === 'ai') render();
+    }
+  }
+
+  function newAiConversation() {
+    view = 'ai';
+    aiConversationId = null;
+    aiMessages = [];
+    aiScope = null;
+    aiMessagesLoading = false;
+    aiSending = false;
+    mobileContentOpen = true;
+    listQuery = '';
+    render();
+    const input = $('#aiInput');
+    if (input) input.focus();
+  }
+
+  async function ensureAiConversation() {
+    if (aiConversationId) return aiConversationId;
+    const created = await window.HCApi.request('/ai/conversations', {
+      method: 'POST', body: { title: '新对话' }
+    });
+    aiConversationId = String(created.id);
+    const exists = aiConversations.some((item) => String(item.id) === aiConversationId);
+    if (!exists) aiConversations.unshift(created);
+    aiScope = null;
+    renderListContent();
+    return aiConversationId;
+  }
+
+  async function refreshAiConversationList() {
+    try {
+      const list = await window.HCApi.request('/ai/conversations?limit=50') || [];
+      aiConversations = list;
+      if (aiConversationId && !aiConversationById(aiConversationId)) {
+        aiConversationId = null;
+      }
+      if (view === 'ai') {
+        renderListContent();
+        render();
+      }
+    } catch (e) {
+      // 列表刷新失败不打断当前回答
+    }
+  }
+
+  function aiSuggestion(text) {
+    const input = $('#aiInput');
+    if (!input) return;
+    input.value = text;
+    input.focus();
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+  }
+
+  async function sendAiMessageView() {
+    if (aiSending) return;
+    const input = $('#aiInput');
+    const text = input ? input.value.trim() : '';
+    if (!text) return;
+    if (text.length > 4000) {
+      toast('消息不能超过 4000 字');
+      return;
+    }
+    let conversationId;
+    try {
+      conversationId = await ensureAiConversation();
+      if (!aiScope) {
+        await refreshAiScope();
+      }
+    } catch (e) {
+      handleLoadError(e);
+      return;
+    }
+    aiSending = true;
+    if (input) input.value = '';
+    aiMessages.push({
+      id: 'tmp_u_' + Date.now().toString(36), role: 'user',
+      content: text, citations: [], modelAvailable: true, createdAt: new Date().toISOString()
+    });
+    const assistant = {
+      id: 'tmp_a_' + Date.now().toString(36), role: 'assistant', content: '',
+      citations: [], modelAvailable: true, createdAt: new Date().toISOString(),
+      thinking: true, streaming: true
+    };
+    aiMessages.push(assistant);
+    renderAiMessagesOnly();
+    renderMain();
+    let renderTimer = null;
+    const scheduleRender = () => {
+      if (renderTimer) return;
+      renderTimer = setTimeout(() => {
+        renderTimer = null;
+        renderAiMessagesOnly();
+      }, 60);
+    };
+    let streamError = '';
+    try {
+      await window.HCApi.streamRequest('/ai/chat/stream', {
+        sessionId: conversationId, message: text
+      }, (event, data) => {
+        if (event === 'meta') {
+          assistant.citations = (data && data.citations) || [];
+        } else if (event === 'delta') {
+          assistant.thinking = false;
+          assistant.content += (data && data.content) || '';
+          scheduleRender();
+        } else if (event === 'error') {
+          streamError = (data && data.message) || 'AI 生成失败';
+        }
+      });
+    } catch (e) {
+      streamError = e.message || 'AI 生成失败';
+    } finally {
+      if (renderTimer) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+      assistant.thinking = false;
+      assistant.streaming = false;
+      if (streamError) {
+        assistant.content = assistant.content || ('AI 生成失败：' + streamError);
+        assistant.modelAvailable = false;
+        toast(streamError);
+      } else if (!assistant.content) {
+        assistant.content = 'AI 没有返回内容，请稍后重试。';
+        assistant.modelAvailable = false;
+      }
+      aiSending = false;
+      renderMain();
+      await refreshAiConversationList();
+    }
+  }
+
+  function openAiConversationMenu(conversationId) {
+    const conversation = aiConversationById(conversationId);
+    if (!conversation) return;
+    openModal(
+      '<h3>对话操作</h3>' +
+      '<div class="kb-hint" style="margin-bottom:12px">' + esc(conversation.title || '新对话') + '</div>' +
+      '<div class="modal-actions">' +
+        '<button class="btn-soft" type="button" data-action="rename-ai-conversation" ' +
+          'data-conv="' + esc(conversationId) + '">重命名</button>' +
+        '<button class="btn-soft danger" type="button" data-action="delete-ai-conversation" ' +
+          'data-conv="' + esc(conversationId) + '">删除</button>' +
+        '<button class="btn-soft" type="button" data-action="modal-close">取消</button>' +
+      '</div>'
+    );
+  }
+
+  async function renameAiConversation(conversationId) {
+    const id = conversationId || aiConversationId;
+    const conversation = aiConversationById(id);
+    if (!conversation) return;
+    const title = prompt('重命名对话', conversation.title || '新对话');
+    if (!title || !title.trim() || title.trim() === conversation.title) return;
+    try {
+      const updated = await window.HCApi.request('/ai/conversations/' + encodeURIComponent(id), {
+        method: 'PATCH', body: { title: title.trim() }
+      });
+      aiConversations = aiConversations.map((item) =>
+        String(item.id) === String(id) ? Object.assign({}, item, updated) : item);
+      closeModal();
+      render();
+      toast('对话已重命名');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function deleteAiConversation(conversationId) {
+    const id = conversationId || aiConversationId;
+    const conversation = aiConversationById(id);
+    if (!conversation) return;
+    if (!confirm('删除对话「' + (conversation.title || '新对话') + '」及其历史消息？')) return;
+    try {
+      await window.HCApi.request('/ai/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
+      aiConversations = aiConversations.filter((item) => String(item.id) !== String(id));
+      closeModal();
+      if (String(aiConversationId) === String(id)) {
+        aiConversationId = null;
+        aiMessages = [];
+        aiScope = null;
+        if (aiConversations.length) {
+          await openAiConversation(aiConversations[0].id);
+          return;
+        }
+      }
+      render();
+      toast('对话已删除');
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  function aiBackToList() {
+    mobileContentOpen = false;
+    render();
+  }
+
   async function refreshAiHistory() {
     try {
       const data = await window.HCApi.request('/ai/history?sessionId=default');
@@ -4210,17 +4648,20 @@
   }
 
   async function refreshAiScope() {
+    if (!aiConversationId) {
+      aiScope = null;
+      return null;
+    }
     if (aiScopeLoading) return aiScope;
     aiScopeLoading = true;
     try {
-      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=default');
+      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
+        encodeURIComponent(aiConversationId));
     } catch (e) {
       aiScope = null;
     } finally {
       aiScopeLoading = false;
-      if (view === 'chats' && activeChat() && activeChat().type === 'ai') {
-        renderMain();
-      }
+      if (view === 'ai') renderMain();
     }
     return aiScope;
   }
@@ -4233,6 +4674,7 @@
       // 状态读取失败不影响打开设置
     }
     const admin = state.me && state.me.role === 'ADMIN';
+    const conversation = currentAiConversation();
     openModal(
       '<h3>AI 设置</h3>' +
       '<div class="setting-card"><h4>运行状态</h4>' +
@@ -4245,7 +4687,9 @@
       '</div>' +
       '<div class="setting-card"><h4>对话</h4>' +
         '<div class="setting-row"><div class="setting-label">当前对话</div>' +
-          '<div>清空后 AI 不再记得本次上下文</div></div>' +
+          '<div>' + esc(conversation ? (conversation.title || '新对话') : '尚未创建对话') + '</div></div>' +
+        '<div class="setting-row"><div class="setting-label">说明</div>' +
+          '<div>清空后 AI 不再记得本次上下文，历史消息会被删除</div></div>' +
         '<div class="modal-actions">' +
           '<button class="btn-soft" type="button" data-action="export-ai-chat">导出对话</button>' +
           '<button class="btn-soft danger" type="button" data-action="clear-ai-chat">清空对话</button>' +
@@ -4258,10 +4702,9 @@
 
   function exportAiChat() {
     const lines = [];
-    for (const message of local.aiMessages || []) {
-      if (message.type !== 'text' || message.thinking) continue;
-      if (!message.text) continue;
-      lines.push((message.self ? '我' : 'AI') + ': ' + message.text);
+    for (const message of aiMessages || []) {
+      if (message.thinking || !message.content) continue;
+      lines.push((message.role === 'user' ? '我' : 'AI') + ': ' + message.content);
       if (Array.isArray(message.citations) && message.citations.length) {
         lines.push('参考资料: ' + message.citations.map((citation) =>
           (citation.folderPath ? citation.folderPath + ' / ' : '') +
@@ -4285,21 +4728,22 @@
   }
 
   async function clearAiChat() {
+    if (!aiConversationId) {
+      toast('当前还没有对话');
+      return;
+    }
     if (!confirm('清空当前 AI 对话？AI 将不再记得本次上下文。')) return;
     try {
-      await window.HCApi.request('/ai/history?sessionId=default', { method: 'DELETE' });
-      local.aiMessages = defaultAiMessages();
-      // state.chats 里的 AI 会话缓存仍引用旧数组，必须一起换掉，
-      // 否则清空后新消息只进了 local.aiMessages，界面要重进才刷新。
-      const aiChat = state.chats.find((item) => item.type === 'ai');
-      if (aiChat) {
-        aiChat.messages = local.aiMessages;
-        aiChat.unread = 0;
+      await window.HCApi.request('/ai/conversations/' +
+        encodeURIComponent(aiConversationId) + '/messages', { method: 'DELETE' });
+      aiMessages = [];
+      const conversation = currentAiConversation();
+      if (conversation) {
+        conversation.preview = null;
+        conversation.lastMessageAt = null;
       }
-      saveLocal();
       closeModal();
-      refreshMessages();
-      renderListContent();
+      render();
       toast('AI 对话已清空');
     } catch (e) {
       handleLoadError(e);
@@ -5615,30 +6059,20 @@
   /* ---------------- 找好友 / 跳转 ---------------- */
   function go(nextView) {
     resetMessageSelection();
-    if (nextView === 'ai') {
-      view = 'chats';
-      state.activeChat = 'c_ai';
-      mobileContentOpen = true;
-    } else {
-      view = nextView;
-      // 手机端点击底部导航时回到列表页；聊天/联系人详情由 openChat/selectContact 打开
-      if (nextView === 'chats' || nextView === 'contacts') {
-        mobileContentOpen = false;
-      }
-      if (nextView === 'chats') {
-        const current = activeChat();
-        if (current && current.type === 'ai') {
-          const firstServer = state.chats.find((chat) => chat.server);
-          if (firstServer) state.activeChat = firstServer.id;
-        }
-      }
-      if (nextView === 'contacts' && !selectedContactId && state.contacts.friends.length) {
-        selectedContactId = state.contacts.friends[0].id;
-      }
+    view = nextView;
+    // 手机端点击底部导航时回到列表页；聊天/联系人详情由 openChat/selectContact 打开
+    if (nextView === 'chats' || nextView === 'contacts' || nextView === 'ai') {
+      mobileContentOpen = false;
+    }
+    if (nextView === 'contacts' && !selectedContactId && state.contacts.friends.length) {
+      selectedContactId = state.contacts.friends[0].id;
     }
     detailOpen = false;
     listQuery = '';
     render();
+    if (nextView === 'ai') {
+      loadAiConversations().catch((e) => handleLoadError(e));
+    }
     if (nextView === 'contacts') {
       refreshContacts().then(() => render()).catch(() => {});
     }
@@ -6165,6 +6599,11 @@
           go('chats');
           break;
         }
+        if (view === 'ai' && mobileContentOpen) {
+          mobileContentOpen = false;
+          render();
+          break;
+        }
         mobileContentOpen = false;
         detailOpen = false;
         render();
@@ -6282,7 +6721,8 @@
         closeCall();
         break;
       case 'list-action':
-        if (view === 'contacts') openAddFriendModal();
+        if (view === 'ai') newAiConversation();
+        else if (view === 'contacts') openAddFriendModal();
         else openCreateGroupModal();
         break;
       case 'add-friend':
@@ -6479,12 +6919,36 @@
         openKnowledgeView();
         break;
       case 'knowledge-back':
-        view = 'chats';
-        state.activeChat = 'c_ai';
+        view = 'ai';
+        mobileContentOpen = true;
         render();
         break;
       case 'open-ai-settings':
         openAiSettings();
+        break;
+      case 'open-ai-conversation':
+        openAiConversation(element.dataset.conv).catch((e) => handleLoadError(e));
+        break;
+      case 'new-ai-conversation':
+        newAiConversation();
+        break;
+      case 'ai-conv-menu':
+        openAiConversationMenu(element.dataset.conv);
+        break;
+      case 'rename-ai-conversation':
+        renameAiConversation(element.dataset.conv);
+        break;
+      case 'delete-ai-conversation':
+        deleteAiConversation(element.dataset.conv);
+        break;
+      case 'ai-back-to-list':
+        aiBackToList();
+        break;
+      case 'send-ai':
+        sendAiMessageView();
+        break;
+      case 'ai-suggestion':
+        aiSuggestion(element.dataset.prompt || '');
         break;
       case 'export-ai-chat':
         exportAiChat();
@@ -6720,7 +7184,7 @@
       momentDraft = element.value;
       return;
     }
-    if (element.id === 'msgInput') {
+    if (element.id === 'msgInput' || element.id === 'aiInput') {
       element.style.height = 'auto';
       element.style.height = Math.min(element.scrollHeight, 120) + 'px';
     }
@@ -6754,6 +7218,12 @@
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         sendCurrentMessage();
+      }
+    }
+    if (event.target && event.target.id === 'aiInput') {
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendAiMessageView();
       }
     }
     if (event.key === 'Escape') {

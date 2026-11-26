@@ -20,6 +20,9 @@ const reg = await api('POST', '/auth/register', null, {
 });
 check('注册用户', reg.json?.code === 0, JSON.stringify(reg.json));
 const token = reg.json.data.accessToken;
+const conv = await api('POST', '/ai/conversations', token, { title: 'KB Folder E2E' });
+const sessionId = conv.json?.data?.id;
+check('创建 AI 会话', Boolean(sessionId), JSON.stringify(conv.json));
 const kb = await api('POST', '/ai/kbs', token, {
   name: '目录测试库 ' + suffix, description: 'folder e2e', scope: 'PERSONAL'
 });
@@ -64,14 +67,14 @@ for (let i = 0; i < 40; i++) {
 }
 check('文档入库完成', ready?.status === 'READY', JSON.stringify(ready));
 
-const defaultScope = await api('GET', '/ai/chat/scope?sessionId=folder-e2e', token);
+const defaultScope = await api('GET', '/ai/chat/scope?sessionId=' + sessionId, token);
 check('默认范围包含个人库', (defaultScope.json?.data?.items || [])
   .some((item) => String(item.kbId) === String(kbId) && item.wholeKb === true),
   JSON.stringify(defaultScope.json));
 check('默认范围标记 defaultScope', defaultScope.json?.data?.defaultScope === true);
 
 const save = await api('PUT', '/ai/chat/scope', token, {
-  sessionId: 'folder-e2e',
+  sessionId,
   items: [{ kbId, folderIds: [childId] }]
 });
 check('保存文件夹范围', save.json?.data?.defaultScope === false &&
@@ -79,7 +82,7 @@ check('保存文件夹范围', save.json?.data?.defaultScope === false &&
   JSON.stringify(save.json));
 
 const chat = await api('POST', '/ai/chat', token, {
-  sessionId: 'folder-e2e',
+  sessionId,
   message: '请仅根据我选择的知识库回答：' + marker + ' 是做什么用的？'
 });
 check('范围内对话有回答', chat.json?.code === 0 && Boolean(chat.json?.data?.answer),
@@ -111,7 +114,7 @@ for (let i = 0; i < 40; i++) {
   if (doc?.status === 'READY' || doc?.status === 'FAILED') break;
 }
 const outsideChat = await api('POST', '/ai/chat', token, {
-  sessionId: 'folder-e2e',
+  sessionId,
   message: '请仅根据我选择的知识库回答：' + outsideMarker + ' 是什么？'
 });
 check('范围外文档不被引用', !(outsideChat.json?.data?.citations || [])
@@ -119,12 +122,12 @@ check('范围外文档不被引用', !(outsideChat.json?.data?.citations || [])
   JSON.stringify(outsideChat.json?.data?.citations));
 
 const parentScope = await api('PUT', '/ai/chat/scope', token, {
-  sessionId: 'folder-e2e', items: [{ kbId, folderIds: [folderId] }]
+  sessionId, items: [{ kbId, folderIds: [folderId] }]
 });
 check('选择父目录成功', parentScope.json?.data?.items?.[0]?.folders?.[0]?.id === folderId,
   JSON.stringify(parentScope.json));
 const parentChat = await api('POST', '/ai/chat', token, {
-  sessionId: 'folder-e2e',
+  sessionId,
   message: '请仅根据我选择的知识库回答：' + marker + ' 是什么？'
 });
 check('父目录包含子目录文档', (parentChat.json?.data?.citations || [])
@@ -138,12 +141,12 @@ const deleteParent = await api('DELETE', '/ai/kbs/' + kbId + '/folders/' + folde
 check('非空文件夹不能删除', deleteParent.status === 409, String(deleteParent.status));
 
 const empty = await api('PUT', '/ai/chat/scope', token, {
-  sessionId: 'folder-e2e', items: []
+  sessionId, items: []
 });
 check('可以显式选择不使用知识库', empty.json?.data?.defaultScope === false &&
   (empty.json?.data?.items || []).length === 0, JSON.stringify(empty.json));
 const emptyChat = await api('POST', '/ai/chat', token, {
-  sessionId: 'folder-e2e',
+  sessionId,
   message: '请仅根据我选择的知识库回答：' + marker + ' 是什么？'
 });
 check('不使用知识库时没有引用', (emptyChat.json?.data?.citations || []).length === 0,
@@ -179,21 +182,24 @@ const groupKbId = groupKb.json?.data?.id;
 const bTree = await api('GET', '/ai/kb-tree', g2.token);
 check('群成员能在范围选择器看到群库', (bTree.json?.data || [])
   .some((kb) => String(kb.kbId) === String(groupKbId)), JSON.stringify(bTree.json));
-const bDefault = await api('GET', '/ai/chat/scope?sessionId=group-privacy', g2.token);
+const g2Conv = await api('POST', '/ai/conversations', g2.token, { title: 'Group Privacy E2E' });
+const g2SessionId = g2Conv.json?.data?.id;
+check('创建群隐私测试会话', Boolean(g2SessionId), JSON.stringify(g2Conv.json));
+const bDefault = await api('GET', '/ai/chat/scope?sessionId=' + g2SessionId, g2.token);
 check('群库不进入个人对话默认范围', !(bDefault.json?.data?.items || [])
   .some((item) => String(item.kbId) === String(groupKbId)),
   JSON.stringify(bDefault.json));
 const bSelectGroup = await api('PUT', '/ai/chat/scope', g2.token, {
-  sessionId: 'group-privacy', items: [{ kbId: groupKbId, folderIds: [] }]
+  sessionId: g2SessionId, items: [{ kbId: groupKbId, folderIds: [] }]
 });
 check('群库可以手动选择', bSelectGroup.json?.data?.items?.[0]?.kbId === groupKbId,
   JSON.stringify(bSelectGroup.json));
-await api('DELETE', '/ai/chat/scope?sessionId=group-privacy', g2.token);
+await api('DELETE', '/ai/chat/scope?sessionId=' + g2SessionId, g2.token);
 await api('DELETE', '/ai/kbs/' + groupKbId, g1.token);
 
-const reset = await api('DELETE', '/ai/chat/scope?sessionId=folder-e2e', token);
+const reset = await api('DELETE', '/ai/chat/scope?sessionId=' + sessionId, token);
 check('恢复默认范围', reset.json?.code === 0, JSON.stringify(reset.json));
-const afterReset = await api('GET', '/ai/chat/scope?sessionId=folder-e2e', token);
+const afterReset = await api('GET', '/ai/chat/scope?sessionId=' + sessionId, token);
 check('恢复后 defaultScope=true', afterReset.json?.data?.defaultScope === true,
   JSON.stringify(afterReset.json));
 
