@@ -162,6 +162,10 @@ public class AiChatService {
         return new AiHistoryResponse(session, memoryStore.history(userId, session, 50));
     }
 
+    public void clearHistory(Long userId, String sessionId) {
+        memoryStore.clear(userId, normalizeSession(sessionId));
+    }
+
     public AiStatusResponse status() {
         return new AiStatusResponse(
                 enabled,

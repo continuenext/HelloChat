@@ -57,9 +57,21 @@ public class KbFolderService {
      * 避免前端为每个知识库单独请求一次。
      */
     public List<KbTreeResponse> treeForUser(Long userId) {
-        return knowledgeBaseService.readableKnowledgeBases(userId).stream()
+        return knowledgeBaseService.selectableKnowledgeBases(userId).stream()
                 .map(kb -> new KbTreeResponse(
-                        kb.getId(), kb.getName(), kb.getScope(), tree(userId, kb.getId())))
+                        kb.getId(), kb.getName(), kb.getScope(), kb.getOwnerId(),
+                        userId.equals(kb.getOwnerId()), tree(userId, kb.getId())))
+                .toList();
+    }
+
+    /**
+     * “我的知识库”只包含当前用户拥有的个人知识库；没有时自动创建默认库。
+     */
+    public List<KbTreeResponse> myTree(Long userId) {
+        return knowledgeBaseService.personalKnowledgeBases(userId, true).stream()
+                .map(kb -> new KbTreeResponse(
+                        kb.getId(), kb.getName(), kb.getScope(), kb.getOwnerId(),
+                        true, tree(userId, kb.getId())))
                 .toList();
     }
 

@@ -14,7 +14,8 @@ public class KbFolder {
      * 用 0 才能约束同一知识库根目录下的重名。
      */
     public static final long ROOT_ID = 0L;
-    public static final int MAX_DEPTH = 5;
+    /** 与文件管理器保持一致：知识库 / 科目 / 子类，最多 3 级。 */
+    public static final int MAX_DEPTH = 3;
 
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;

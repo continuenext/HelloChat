@@ -161,7 +161,7 @@ public class KbScopeService {
 
     private List<StoredItem> defaultItems(Long userId) {
         List<StoredItem> items = new ArrayList<>();
-        for (KnowledgeBase kb : knowledgeBaseService.readableKnowledgeBases(userId)) {
+        for (KnowledgeBase kb : knowledgeBaseService.selectableKnowledgeBases(userId)) {
             boolean personalOwned = KnowledgeBase.SCOPE_PERSONAL.equals(kb.getScope())
                     && userId.equals(kb.getOwnerId());
             boolean global = KnowledgeBase.SCOPE_GLOBAL.equals(kb.getScope());
@@ -186,9 +186,15 @@ public class KbScopeService {
             }
             unique.putIfAbsent(item.kbId(), item);
         }
+        Map<Long, KnowledgeBase> selectable = new HashMap<>();
+        for (KnowledgeBase kb : knowledgeBaseService.selectableKnowledgeBases(userId)) {
+            selectable.put(kb.getId(), kb);
+        }
         List<StoredItem> result = new ArrayList<>();
         for (KbScopeItemRequest item : unique.values()) {
-            knowledgeBaseService.requireReadableKnowledgeBase(userId, item.kbId());
+            if (!selectable.containsKey(item.kbId())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "无权选择该知识库");
+            }
             List<Long> folderIds = item.folderIds() == null ? List.of() : item.folderIds().stream()
                     .filter(java.util.Objects::nonNull)
                     .distinct()
@@ -209,9 +215,9 @@ public class KbScopeService {
     }
 
     private List<StoredItem> sanitize(Long userId, List<StoredItem> items) {
-        List<KnowledgeBase> readable = knowledgeBaseService.readableKnowledgeBases(userId);
+        List<KnowledgeBase> selectable = knowledgeBaseService.selectableKnowledgeBases(userId);
         Map<Long, KnowledgeBase> byId = new HashMap<>();
-        for (KnowledgeBase kb : readable) {
+        for (KnowledgeBase kb : selectable) {
             byId.put(kb.getId(), kb);
         }
         List<StoredItem> result = new ArrayList<>();

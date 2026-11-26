@@ -1413,3 +1413,52 @@ html[data-theme="dark"] .login-card {
   .kb-folder-tree { max-height: 220px; }
   .ai-scope-label { max-width: 55vw; }
 }
+
+/* 我的知识库页面 */
+.knowledge-view {
+  height: 100%; display: flex; flex-direction: column; min-height: 0;
+}
+.knowledge-scroll { flex: 1; overflow-y: auto; padding: 16px 20px 24px; }
+.knowledge-toolbar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.knowledge-kb-select {
+  padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel-2); color: var(--text); font-size: 12px;
+}
+.knowledge-loading {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  gap: 10px; color: var(--muted); font-size: 13px;
+}
+.knowledge-view .kb-folder-tree { max-height: calc(100vh - 230px); }
+.knowledge-view .kb-doc-list { max-height: none; }
+.knowledge-view .kb-upload-form { margin-bottom: 14px; }
+
+/* 单目录选择 */
+.kb-scope-choice { cursor: pointer; }
+.kb-scope-choice input[type="radio"] { flex: none; accent-color: var(--primary); }
+.kb-scope-section { padding: 8px 4px 2px; border-top: 1px solid var(--line); margin-top: 6px; }
+.kb-scope-section:first-of-type { border-top: 0; margin-top: 0; }
+.kb-scope-section-title {
+  font-size: 11px; color: var(--muted); font-weight: 600;
+  padding: 4px 8px 6px;
+}
+.kb-scope-default {
+  display: flex; align-items: flex-start; gap: 9px; padding: 10px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); margin-bottom: 8px;
+}
+.kb-scope-default span { display: flex; flex-direction: column; gap: 2px; }
+.kb-scope-default small { color: var(--muted); font-size: 10px; }
+.kb-scope-default:last-child { margin: 8px 0 0; }
+.kb-scope-list .kb-scope-group { border-bottom: 0; }
+.kb-scope-kb-row { border-radius: 8px; }
+.kb-scope-kb-row:hover { background: rgba(79, 124, 255, .06); }
+.kb-scope-folder input[type="radio"] { accent-color: var(--primary); }
+
+@media (max-width: 640px) {
+  .knowledge-scroll { padding: 10px; }
+  .knowledge-view .kb-folder-tree { max-height: 210px; }
+  .knowledge-view .chat-head { padding: 0 10px; }
+}

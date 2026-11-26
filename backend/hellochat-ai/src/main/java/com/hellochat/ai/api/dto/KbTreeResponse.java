@@ -6,6 +6,8 @@ public record KbTreeResponse(
         Long kbId,
         String kbName,
         String scope,
+        Long ownerId,
+        boolean mine,
         List<KbFolderResponse> folders
 ) {
 }

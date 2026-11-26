@@ -65,6 +65,14 @@ public class AiMemoryStore {
         }
     }
 
+    public void clear(Long userId, String sessionId) {
+        try {
+            redisTemplate.delete(key(userId, sessionId));
+        } catch (Exception ex) {
+            log.warn("AI memory clear failed: userId={}, error={}", userId, ex.getMessage());
+        }
+    }
+
     private String key(Long userId, String sessionId) {
         return "ai:memory:" + userId + ":" + sessionId;
     }

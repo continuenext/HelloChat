@@ -150,6 +150,14 @@ public class AiController {
         return ApiResponse.ok(aiChatService.history(requireId(principal), sessionId));
     }
 
+    @DeleteMapping("/history")
+    public ApiResponse<Void> clearHistory(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam(value = "sessionId", required = false) String sessionId) {
+        aiChatService.clearHistory(requireId(principal), sessionId);
+        return ApiResponse.ok();
+    }
+
     @GetMapping("/chat/scope")
     public ApiResponse<KbScopeResponse> chatScope(
             @AuthenticationPrincipal UserPrincipal principal,
@@ -242,6 +250,12 @@ public class AiController {
     public ApiResponse<List<KbTreeResponse>> kbTree(
             @AuthenticationPrincipal UserPrincipal principal) {
         return ApiResponse.ok(kbFolderService.treeForUser(requireId(principal)));
+    }
+
+    @GetMapping("/my-knowledge")
+    public ApiResponse<List<KbTreeResponse>> myKnowledge(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ApiResponse.ok(kbFolderService.myTree(requireId(principal)));
     }
 
     @GetMapping("/kbs/{id}/folders")

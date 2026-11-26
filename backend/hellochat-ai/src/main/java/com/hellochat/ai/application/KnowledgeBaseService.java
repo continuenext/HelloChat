@@ -115,6 +115,10 @@ public class KnowledgeBaseService {
         Map<Long, String> groupNames = groupNames(bases);
         return bases.stream()
                 .filter(kb -> canRead(kb, context))
+                // 管理端也不默认列出其他用户的个人知识库
+                .filter(kb -> !context.admin()
+                        || !KnowledgeBase.SCOPE_PERSONAL.equals(kb.getScope())
+                        || userId.equals(kb.getOwnerId()))
                 .map(kb -> toResponse(kb, context, groupNames))
                 .toList();
     }
@@ -498,6 +502,59 @@ public class KnowledgeBaseService {
         return readableKnowledgeBases(userId).stream().map(KnowledgeBase::getId).toList();
     }
 
+    /**
+     * 普通用户的“我的知识库”：没有个人库时自动创建一个，避免用户先理解“创建知识库”。
+     */
+    public List<KnowledgeBase> personalKnowledgeBases(Long userId, boolean createIfEmpty) {
+        List<KnowledgeBase> bases = kbMapper.selectList(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getOwnerId, userId)
+                .eq(KnowledgeBase::getScope, KnowledgeBase.SCOPE_PERSONAL)
+                .eq(KnowledgeBase::getStatus, KnowledgeBase.STATUS_ACTIVE)
+                .orderByAsc(KnowledgeBase::getCreatedAt));
+        if (!bases.isEmpty() || !createIfEmpty) {
+            return bases;
+        }
+        return List.of(createDefaultPersonalKb(userId));
+    }
+
+    private KnowledgeBase createDefaultPersonalKb(Long userId) {
+        KnowledgeBase existing = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getOwnerId, userId)
+                .eq(KnowledgeBase::getScope, KnowledgeBase.SCOPE_PERSONAL)
+                .eq(KnowledgeBase::getName, "我的知识库")
+                .last("LIMIT 1"));
+        if (existing != null) {
+            if (!KnowledgeBase.STATUS_ACTIVE.equals(existing.getStatus())) {
+                existing.setStatus(KnowledgeBase.STATUS_ACTIVE);
+                existing.setUpdatedAt(LocalDateTime.now());
+                kbMapper.updateById(existing);
+            }
+            return existing;
+        }
+        KnowledgeBase kb = new KnowledgeBase();
+        kb.setName("我的知识库");
+        kb.setDescription("个人资料与文件夹");
+        kb.setOwnerId(userId);
+        kb.setScope(KnowledgeBase.SCOPE_PERSONAL);
+        kb.setVisibility(KnowledgeBase.VISIBILITY_PRIVATE);
+        kb.setStatus(KnowledgeBase.STATUS_ACTIVE);
+        kb.setCreatedAt(LocalDateTime.now());
+        kb.setUpdatedAt(LocalDateTime.now());
+        try {
+            kbMapper.insert(kb);
+            return kb;
+        } catch (DuplicateKeyException ex) {
+            KnowledgeBase raced = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                    .eq(KnowledgeBase::getOwnerId, userId)
+                    .eq(KnowledgeBase::getScope, KnowledgeBase.SCOPE_PERSONAL)
+                    .eq(KnowledgeBase::getName, "我的知识库"));
+            if (raced != null) {
+                return raced;
+            }
+            throw new BizException(ErrorCode.CONFLICT, "创建个人知识库失败，请重试");
+        }
+    }
+
     public List<KnowledgeBase> readableKnowledgeBases(Long userId) {
         PermissionContext context = permissionContext(userId);
         return kbMapper.selectList(new LambdaQueryWrapper<KnowledgeBase>()
@@ -505,6 +562,31 @@ public class KnowledgeBaseService {
                         .orderByDesc(KnowledgeBase::getUpdatedAt))
                 .stream()
                 .filter(kb -> canRead(kb, context))
+                .toList();
+    }
+
+    /**
+     * 可作为“对话检索范围”的知识库。管理员也不应默认看到其他用户的个人库；
+     * 管理页面使用 list()，不走这里。
+     */
+    public List<KnowledgeBase> selectableKnowledgeBases(Long userId) {
+        List<KnowledgeBase> readable = readableKnowledgeBases(userId);
+        if (!isAdmin(userId)) {
+            return readable;
+        }
+        PermissionContext context = permissionContext(userId);
+        return readable.stream()
+                .filter(kb -> {
+                    if (KnowledgeBase.SCOPE_GLOBAL.equals(kb.getScope())) {
+                        return true;
+                    }
+                    if (KnowledgeBase.SCOPE_PERSONAL.equals(kb.getScope())) {
+                        return userId.equals(kb.getOwnerId());
+                    }
+                    return KnowledgeBase.SCOPE_GROUP.equals(kb.getScope())
+                            && kb.getGroupId() != null
+                            && context.groupRoles().containsKey(kb.getGroupId());
+                })
                 .toList();
     }
 
