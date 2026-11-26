@@ -25,3 +25,6 @@ docs/
 
 # RAG 备份（可能含原文和向量，禁止入库）
 backups/
+
+# RAG 评测报告（含回答与知识库快照，仅本地保留）
+backend/eval/ai/reports/

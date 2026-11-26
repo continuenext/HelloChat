@@ -140,6 +140,8 @@ app:
       base-url: ${AI_RERANK_BASE_URL:https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}
       model: ${AI_RERANK_MODEL:gte-rerank-v2}
       timeout-seconds: ${AI_RERANK_TIMEOUT_SECONDS:8}
+      # 低于该分数的召回结果会被丢弃，避免给模型塞无关上下文；按所用重排模型校准
+      min-relevance-score: ${AI_RERANK_MIN_SCORE:0.2}
     ocr:
       # 扫描版 PDF 使用 qwen-vl-ocr；默认复用 Embedding Key
       enabled: ${AI_OCR_ENABLED:true}
@@ -159,6 +161,8 @@ app:
       rerank-price-per-million: ${AI_RERANK_PRICE_PER_MILLION:0.8}
       ocr-price-per-million: ${AI_OCR_PRICE_PER_MILLION:5}
       daily-token-budget: ${AI_DAILY_TOKEN_BUDGET:2000000}
+      # 每个用户每天的 Chat token 硬配额；0 表示不限制
+      daily-chat-tokens-per-user: ${AI_DAILY_CHAT_TOKENS_PER_USER:200000}
       monthly-cost-cny: ${AI_MONTHLY_COST_BUDGET_CNY:50}
       alert-admin-usernames: ${AI_USAGE_ALERT_ADMINS:${AI_KB_ADMIN_USERNAMES:demo001,zbz}}
       alert-check-interval-ms: ${AI_USAGE_ALERT_INTERVAL_MS:600000}

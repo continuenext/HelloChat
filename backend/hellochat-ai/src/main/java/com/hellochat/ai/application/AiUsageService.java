@@ -1,9 +1,12 @@
 package com.hellochat.ai.application;
 
+import com.hellochat.ai.api.dto.AiQuotaResponse;
 import com.hellochat.ai.api.dto.AiUsageResponse;
 import com.hellochat.ai.domain.AiUsageDaily;
 import com.hellochat.ai.infrastructure.mapper.AiUsageMapper;
+import com.hellochat.common.api.ErrorCode;
 import com.hellochat.common.event.NotificationEvent;
+import com.hellochat.common.exception.BizException;
 import com.hellochat.user.application.UserService;
 import com.hellochat.user.domain.User;
 import io.micrometer.core.instrument.Counter;
@@ -20,6 +23,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -47,6 +51,7 @@ public class AiUsageService {
     private final BigDecimal rerankPrice;
     private final BigDecimal ocrPrice;
     private final long dailyTokenBudget;
+    private final long dailyChatTokensPerUser;
     private final BigDecimal monthlyCostBudget;
     private final String alertAdminUsernames;
 
@@ -61,6 +66,7 @@ public class AiUsageService {
                           @Value("${app.ai.usage.rerank-price-per-million:0.8}") BigDecimal rerankPrice,
                           @Value("${app.ai.usage.ocr-price-per-million:5}") BigDecimal ocrPrice,
                           @Value("${app.ai.usage.daily-token-budget:2000000}") long dailyTokenBudget,
+                          @Value("${app.ai.usage.daily-chat-tokens-per-user:200000}") long dailyChatTokensPerUser,
                           @Value("${app.ai.usage.monthly-cost-cny:50}") BigDecimal monthlyCostBudget,
                           @Value("${app.ai.usage.alert-admin-usernames:demo001,zbz}") String alertAdminUsernames) {
         this.usageMapper = usageMapper;
@@ -74,12 +80,81 @@ public class AiUsageService {
         this.rerankPrice = rerankPrice;
         this.ocrPrice = ocrPrice;
         this.dailyTokenBudget = Math.max(0, dailyTokenBudget);
+        this.dailyChatTokensPerUser = Math.max(0, dailyChatTokensPerUser);
         this.monthlyCostBudget = monthlyCostBudget == null ? BigDecimal.ZERO : monthlyCostBudget;
         this.alertAdminUsernames = alertAdminUsernames;
     }
 
-    public void recordChat(String model, long promptTokens, long completionTokens) {
+    public void recordChat(Long userId, String model, long promptTokens, long completionTokens) {
         record(TYPE_CHAT, model, promptTokens, completionTokens);
+        if (userId == null || promptTokens + completionTokens <= 0) {
+            return;
+        }
+        try {
+            String key = quotaKey(userId);
+            Long used = redisTemplate.opsForValue().increment(key, promptTokens + completionTokens);
+            if (used != null && used == promptTokens + completionTokens) {
+                redisTemplate.expire(key, quotaTtl());
+            }
+        } catch (Exception ex) {
+            log.warn("AI quota increment failed: userId={}, error={}", userId, ex.getMessage());
+        }
+    }
+
+    /**
+     * 用户每日 Chat token 硬配额；0 表示不限制。
+     * Redis 故障时 fail-open，可用性优先，费用由供应商侧预算兜底。
+     */
+    public void checkChatQuota(Long userId) {
+        if (userId == null || dailyChatTokensPerUser <= 0) {
+            return;
+        }
+        try {
+            String raw = redisTemplate.opsForValue().get(quotaKey(userId));
+            long used = raw == null ? 0 : Long.parseLong(raw);
+            if (used >= dailyChatTokensPerUser) {
+                Counter.builder("hellochat.ai.quota.rejected")
+                        .register(meterRegistry).increment();
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                        "今日 AI 额度已用完，请明天再试");
+            }
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("AI quota check failed, fail-open: userId={}, error={}", userId, ex.getMessage());
+        }
+    }
+
+    public long chatQuotaUsed(Long userId) {
+        if (userId == null || dailyChatTokensPerUser <= 0) {
+            return 0;
+        }
+        try {
+            String raw = redisTemplate.opsForValue().get(quotaKey(userId));
+            return raw == null ? 0 : Long.parseLong(raw);
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
+    public long chatQuotaLimit() {
+        return dailyChatTokensPerUser;
+    }
+
+    public AiQuotaResponse quota(Long userId) {
+        long limit = chatQuotaLimit();
+        long used = chatQuotaUsed(userId);
+        return new AiQuotaResponse(limit, used, Math.max(0, limit - used),
+                LocalDate.now().toString());
+    }
+
+    private String quotaKey(Long userId) {
+        return "ai:quota:chat:" + userId + ":" + LocalDate.now();
+    }
+
+    private Duration quotaTtl() {
+        LocalDateTime tomorrow = LocalDate.now().plusDays(1).atStartOfDay();
+        return Duration.between(LocalDateTime.now(), tomorrow).plusHours(1);
     }
 
     public void recordEmbedding(String model, long tokens) {

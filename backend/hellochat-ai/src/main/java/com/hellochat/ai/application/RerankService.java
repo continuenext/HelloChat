@@ -36,11 +36,13 @@ public class RerankService {
     private final String baseUrl;
     private final String model;
     private final Duration timeout;
+    private final double minRelevanceScore;
     private final ObjectMapper objectMapper;
     private final AiUsageService usageService;
     private final MeterRegistry meterRegistry;
     private final Counter successCounter;
     private final Counter failureCounter;
+    private final Counter filteredCounter;
     private final Timer timer;
     private HttpClient httpClient;
 
@@ -49,6 +51,7 @@ public class RerankService {
                          @Value("${app.ai.rerank.base-url:https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank}") String baseUrl,
                          @Value("${app.ai.rerank.model:gte-rerank-v2}") String model,
                          @Value("${app.ai.rerank.timeout-seconds:8}") int timeoutSeconds,
+                         @Value("${app.ai.rerank.min-relevance-score:0.2}") double minRelevanceScore,
                          ObjectMapper objectMapper,
                          AiUsageService usageService,
                          MeterRegistry meterRegistry) {
@@ -57,6 +60,7 @@ public class RerankService {
         this.baseUrl = baseUrl;
         this.model = model;
         this.timeout = Duration.ofSeconds(Math.max(1, timeoutSeconds));
+        this.minRelevanceScore = Math.max(0, minRelevanceScore);
         this.objectMapper = objectMapper;
         this.usageService = usageService;
         this.meterRegistry = meterRegistry;
@@ -64,6 +68,8 @@ public class RerankService {
                 .tag("outcome", "success").register(meterRegistry);
         this.failureCounter = Counter.builder("hellochat.ai.rerank.requests")
                 .tag("outcome", "fallback").register(meterRegistry);
+        this.filteredCounter = Counter.builder("hellochat.ai.rerank.filtered")
+                .register(meterRegistry);
         this.timer = Timer.builder("hellochat.ai.rerank").register(meterRegistry);
     }
 
@@ -128,7 +134,23 @@ public class RerankService {
             }
             ranked.sort(Comparator.comparingDouble(Ranked::score).reversed());
             successCounter.increment();
-            return ranked.stream().limit(maxResults)
+            // 重排分数低于阈值的结果通常是噪音：宁可不引用，也不要给模型错误上下文。
+            int filtered = 0;
+            List<Ranked> relevant = new ArrayList<>();
+            for (Ranked item : ranked) {
+                if (item.score() < minRelevanceScore) {
+                    filtered++;
+                    continue;
+                }
+                relevant.add(item);
+            }
+            if (filtered > 0) {
+                filteredCounter.increment(filtered);
+                log.debug("AI rerank filtered {} low-relevance results: kept={}, top={}, threshold={}",
+                        filtered, relevant.size(),
+                        ranked.isEmpty() ? 0 : ranked.get(0).score(), minRelevanceScore);
+            }
+            return relevant.stream().limit(maxResults)
                     .map(item -> copyWithScore(item.citation(), item.score()))
                     .toList();
         } catch (Exception ex) {

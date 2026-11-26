@@ -6,6 +6,7 @@ import com.hellochat.ai.api.dto.AiConversationMessageResponse;
 import com.hellochat.ai.api.dto.AiConversationResponse;
 import com.hellochat.ai.api.dto.AiHistoryResponse;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
+import com.hellochat.ai.api.dto.AiQuotaResponse;
 import com.hellochat.ai.api.dto.CreateAiConversationRequest;
 import com.hellochat.ai.api.dto.UpdateAiConversationRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
@@ -436,6 +437,12 @@ public class AiController {
             @PathVariable("userId") Long userId) {
         knowledgeBaseService.revokeAcl(requireId(principal), kbId, userId);
         return ApiResponse.ok();
+    }
+
+    @GetMapping("/quota")
+    public ApiResponse<AiQuotaResponse> quota(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ApiResponse.ok(aiUsageService.quota(requireId(principal)));
     }
 
     @GetMapping("/usage")

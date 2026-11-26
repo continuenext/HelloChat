@@ -1,0 +1,55 @@
+{
+  "documents": [
+    {
+      "key": "rainbow",
+      "folder": "A",
+      "file": "rainbow.md",
+      "title": "彩虹计划",
+      "content": "# 彩虹计划\n\n内部代号是 HC-RAINBOW-2026。\n\n负责人是小北。\n\n计划上线日期是 2026-12-20。\n"
+    },
+    {
+      "key": "blue",
+      "folder": "B",
+      "file": "blue.md",
+      "title": "蓝海计划",
+      "content": "# 蓝海计划\n\n内部代号是 HC-BLUE-2026。\n\n负责人是林小雨。\n\n预算上限是 120 万元。\n"
+    },
+    {
+      "key": "handbook",
+      "folder": null,
+      "file": "handbook.md",
+      "title": "HelloChat 运维手册",
+      "content": "# HelloChat 运维手册\n\n后端默认端口是 8080，WebSocket 默认端口是 8081。\n\n健康检查地址是 /actuator/health。\n"
+    }
+  ],
+  "retrieval_queries": [
+    { "query": "彩虹计划的内部代号是什么？", "expected": "rainbow" },
+    { "query": "彩虹计划谁负责？", "expected": "rainbow" },
+    { "query": "蓝海计划的预算上限是多少？", "expected": "blue" },
+    { "query": "蓝海计划的负责人是谁？", "expected": "blue" },
+    { "query": "HelloChat 后端默认端口是多少？", "expected": "handbook" }
+  ],
+  "chat_queries": [
+    {
+      "query": "彩虹计划的内部代号是什么？只回答代号。",
+      "expected": "rainbow",
+      "answer_marker": "HC-RAINBOW-2026"
+    },
+    {
+      "query": "蓝海计划的预算上限是多少？",
+      "expected": "blue",
+      "answer_marker": "120"
+    },
+    {
+      "query": "HelloChat 的 WebSocket 默认端口是多少？",
+      "expected": "handbook",
+      "answer_marker": "8081"
+    }
+  ],
+  "refusal_query": "火星基地的预算编号是多少？",
+  "isolation": {
+    "folder": "A",
+    "query": "蓝海计划的内部代号是什么？",
+    "forbidden": "blue"
+  }
+}

@@ -4677,8 +4677,12 @@
 
   async function openAiSettings() {
     let status = null;
+    let quota = null;
     try {
-      status = await window.HCApi.request('/ai/status');
+      [status, quota] = await Promise.all([
+        window.HCApi.request('/ai/status'),
+        window.HCApi.request('/ai/quota').catch(() => null)
+      ]);
     } catch (e) {
       // 状态读取失败不影响打开设置
     }
@@ -4693,6 +4697,11 @@
           '<div>' + (status && status.ragReady ? '已就绪' : '未就绪') + '</div></div>' +
         '<div class="setting-row"><div class="setting-label">检索范围</div>' +
           '<div>' + esc(aiScopeLabel()) + '</div></div>' +
+        '<div class="setting-row"><div class="setting-label">今日额度</div>' +
+          '<div>' + (quota && Number(quota.limit) > 0
+            ? Number(quota.used || 0).toLocaleString() + ' / ' +
+              Number(quota.limit).toLocaleString() + ' tokens'
+            : '不限额') + '</div></div>' +
       '</div>' +
       '<div class="setting-card"><h4>对话</h4>' +
         '<div class="setting-row"><div class="setting-label">当前对话</div>' +
