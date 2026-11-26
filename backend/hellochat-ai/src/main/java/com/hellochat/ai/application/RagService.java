@@ -105,6 +105,8 @@ public class RagService {
     private final AiUsageService usageService;
     private final MeterRegistry meterRegistry;
     private final Counter keywordCounter;
+    private final Counter denseFailureCounter;
+    private final Counter keywordFailureCounter;
 
     private volatile boolean ready;
     private EmbeddingModel embeddingModel;
@@ -164,6 +166,10 @@ public class RagService {
         this.meterRegistry = meterRegistry;
         this.keywordCounter = Counter.builder("hellochat.ai.rag.keyword.hits")
                 .register(meterRegistry);
+        this.denseFailureCounter = Counter.builder("hellochat.ai.rag.retrieval.failures")
+                .tag("stage", "dense").register(meterRegistry);
+        this.keywordFailureCounter = Counter.builder("hellochat.ai.rag.retrieval.failures")
+                .tag("stage", "keyword").register(meterRegistry);
     }
 
     @PostConstruct
@@ -272,26 +278,61 @@ public class RagService {
         }
         long start = System.nanoTime();
         String mode = hybridEnabled ? "hybrid" : "dense";
+        String outcome = "ok";
         try {
             int candidateLimit = Math.max(max * 3, 10);
-            List<AiCitation> dense = denseSearch(query, ids, docIds, candidateLimit);
-            List<AiCitation> results;
-            if (!hybridEnabled) {
-                results = rerankService.rerank(query, dense, max);
-            } else {
-                List<AiCitation> keyword = keywordSearch(query, ids, docIds,
-                        Math.max(keywordCandidates, candidateLimit));
-                List<AiCitation> fused = fuseAndRerank(dense, keyword, query, max);
-                results = rerankService.rerank(query, fused, max);
+            List<AiCitation> dense = List.of();
+            List<AiCitation> keyword = List.of();
+            boolean denseFailed = false;
+            boolean keywordFailed = false;
+
+            try {
+                dense = denseSearch(query, ids, docIds, candidateLimit);
+            } catch (Exception ex) {
+                denseFailed = true;
+                denseFailureCounter.increment();
+                log.warn("AI dense retrieval failed, keyword fallback will be used: {}",
+                        ex.getMessage());
             }
+
+            if (hybridEnabled) {
+                try {
+                    keyword = keywordSearch(query, ids, docIds,
+                            Math.max(keywordCandidates, candidateLimit));
+                } catch (Exception ex) {
+                    keywordFailed = true;
+                    keywordFailureCounter.increment();
+                    log.warn("AI keyword retrieval failed, dense results remain usable: {}",
+                            ex.getMessage());
+                }
+            }
+
+            if (dense.isEmpty() && keyword.isEmpty()) {
+                outcome = denseFailed || keywordFailed ? "failed" : "empty";
+                return List.of();
+            }
+            outcome = denseFailed || keywordFailed ? "degraded" : "ok";
+            List<AiCitation> candidates;
+            if (!hybridEnabled) {
+                candidates = dense;
+            } else if (denseFailed) {
+                candidates = keyword;
+            } else if (keywordFailed) {
+                candidates = dense;
+            } else {
+                candidates = fuseAndRerank(dense, keyword, query, max);
+            }
+            List<AiCitation> results = rerankService.rerank(query, candidates, max);
             return withFolderPaths(results);
         } catch (Exception ex) {
+            outcome = "failed";
             log.warn("AI KB search failed: {}", ex.getMessage());
             return List.of();
         } finally {
             Timer.builder("hellochat.ai.rag.search")
                     .tag("mode", mode)
                     .tag("scope", scope)
+                    .tag("outcome", outcome)
                     .register(meterRegistry)
                     .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
         }
@@ -340,37 +381,32 @@ public class RagService {
 
     private List<AiCitation> keywordSearch(String query, List<Long> kbIds,
                                            List<Long> scopedDocumentIds, int limit) {
-        try {
-            List<KbChunk> chunks = scopedDocumentIds != null
-                    ? chunkMapper.keywordSearchByDocuments(scopedDocumentIds, query, limit)
-                    : chunkMapper.keywordSearch(kbIds, query, limit);
-            if (chunks == null || chunks.isEmpty()) {
-                return List.of();
-            }
-            keywordCounter.increment(chunks.size());
-            List<Long> documentIds = chunks.stream()
-                    .map(KbChunk::getDocumentId).distinct().toList();
-            Map<Long, String> titles = new HashMap<>();
-            for (KbDocument document : documentMapper.selectBatchIds(documentIds)) {
-                titles.put(document.getId(), document.getTitle());
-            }
-            List<AiCitation> citations = new ArrayList<>();
-            for (KbChunk chunk : chunks) {
-                citations.add(new AiCitation(
-                        titles.getOrDefault(chunk.getDocumentId(), "知识库"),
-                        snippet(chunk.getContent()),
-                        0.0,
-                        chunk.getDocumentId(),
-                        chunk.getKbId(),
-                        chunk.getPageNo(),
-                        chunk.getSectionTitle(),
-                        chunk.getEmbeddingId()));
-            }
-            return citations;
-        } catch (Exception ex) {
-            log.warn("AI KB keyword search failed: {}", ex.getMessage());
+        List<KbChunk> chunks = scopedDocumentIds != null
+                ? chunkMapper.keywordSearchByDocuments(scopedDocumentIds, query, limit)
+                : chunkMapper.keywordSearch(kbIds, query, limit);
+        if (chunks == null || chunks.isEmpty()) {
             return List.of();
         }
+        keywordCounter.increment(chunks.size());
+        List<Long> documentIds = chunks.stream()
+                .map(KbChunk::getDocumentId).distinct().toList();
+        Map<Long, String> titles = new HashMap<>();
+        for (KbDocument document : documentMapper.selectBatchIds(documentIds)) {
+            titles.put(document.getId(), document.getTitle());
+        }
+        List<AiCitation> citations = new ArrayList<>();
+        for (KbChunk chunk : chunks) {
+            citations.add(new AiCitation(
+                    titles.getOrDefault(chunk.getDocumentId(), "知识库"),
+                    snippet(chunk.getContent()),
+                    0.0,
+                    chunk.getDocumentId(),
+                    chunk.getKbId(),
+                    chunk.getPageNo(),
+                    chunk.getSectionTitle(),
+                    chunk.getEmbeddingId()));
+        }
+        return citations;
     }
 
     /**

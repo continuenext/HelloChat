@@ -3,8 +3,11 @@ package com.hellochat.ai.application;
 import com.hellochat.ai.api.dto.AiChatRequest;
 import com.hellochat.ai.api.dto.AiChatResponse;
 import com.hellochat.ai.api.dto.AiChatTurn;
+import com.hellochat.ai.api.dto.AiConversationMessageResponse;
 import com.hellochat.ai.api.dto.AiCitation;
 import com.hellochat.ai.api.dto.AiHistoryResponse;
+import com.hellochat.ai.domain.AiConversation;
+import com.hellochat.ai.domain.AiMessage;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
 import com.hellochat.ai.api.dto.AiSearchResponse;
 import com.hellochat.ai.api.dto.AiStatusResponse;
@@ -46,6 +49,7 @@ public class AiChatService {
     private final SkillService skillService;
     private final AiTools aiTools;
     private final AiConversationService conversationService;
+    private final AiConversationLock conversationLock;
     private final McpToolCatalog mcpToolCatalog;
     private final AiUsageService aiUsageService;
     private final ContentModerationService moderationService;
@@ -62,6 +66,7 @@ public class AiChatService {
                          SkillService skillService,
                          AiTools aiTools,
                          AiConversationService conversationService,
+                         AiConversationLock conversationLock,
                          McpToolCatalog mcpToolCatalog,
                          AiUsageService aiUsageService,
                          ContentModerationService moderationService,
@@ -76,6 +81,7 @@ public class AiChatService {
         this.skillService = skillService;
         this.aiTools = aiTools;
         this.conversationService = conversationService;
+        this.conversationLock = conversationLock;
         this.mcpToolCatalog = mcpToolCatalog;
         this.aiUsageService = aiUsageService;
         this.moderationService = moderationService;
@@ -87,28 +93,42 @@ public class AiChatService {
     }
 
     public AiChatResponse chat(Long userId, AiChatRequest request) {
+        String session = normalizeSession(request.sessionId());
+        AiConversation conversation = conversationService.requireOwned(userId, session);
+        AiMessage existing = conversationService.findAssistant(
+                userId, session, request.clientRequestId());
+        if (existing != null) {
+            return existingChatResponse(session, existing);
+        }
+
         Prepared prepared = prepare(userId, request);
-        conversationService.appendUser(userId, prepared.sessionId(), prepared.userMessage());
+        String lockToken = conversationLock.tryLock(conversation.getId());
+        if (lockToken == null) {
+            throw new BizException(ErrorCode.CONFLICT, "上一条消息还在生成，请稍候");
+        }
         long start = System.nanoTime();
         String outcome = "ok";
         try {
+            conversationService.appendUser(userId, session, prepared.userMessage(),
+                    request.clientRequestId());
             ChatResponse response = requestSpec(prepared).call().chatResponse();
             String answer = textOf(response);
             if (answer == null || answer.isBlank()) {
                 throw new IllegalStateException("empty model response");
             }
             recordChatUsage(usageOf(response));
-            conversationService.appendAssistant(userId, prepared.sessionId(), answer,
-                    prepared.citations(), true);
-            return new AiChatResponse(prepared.sessionId(), answer, true, prepared.citations());
+            conversationService.appendAssistant(userId, session, answer,
+                    prepared.citations(), true, request.clientRequestId());
+            return new AiChatResponse(session, answer, true, prepared.citations());
         } catch (Exception ex) {
             outcome = "fallback";
             fallbackCounter.increment();
             log.warn("AI chat model failed: model={}, error={}", modelName, ex.getMessage());
-            conversationService.appendAssistant(userId, prepared.sessionId(), FALLBACK_ANSWER,
-                    prepared.citations(), false);
-            return new AiChatResponse(prepared.sessionId(), FALLBACK_ANSWER, false, prepared.citations());
+            conversationService.appendAssistant(userId, session, FALLBACK_ANSWER,
+                    prepared.citations(), false, request.clientRequestId());
+            return new AiChatResponse(session, FALLBACK_ANSWER, false, prepared.citations());
         } finally {
+            conversationLock.unlock(conversation.getId(), lockToken);
             Timer.builder("hellochat.ai.chat")
                     .tag("model", modelName)
                     .tag("outcome", outcome)
@@ -118,11 +138,31 @@ public class AiChatService {
     }
 
     /**
-     * 流式对话。返回的 Flux 是冷流，由控制器订阅；完成后才写入 Redis 记忆。
+     * 流式对话。返回的 Flux 是冷流，由控制器订阅；完成后写入 MySQL。
      */
     public AiStream stream(Long userId, AiChatRequest request) {
+        String session = normalizeSession(request.sessionId());
+        AiConversation conversation = conversationService.requireOwned(userId, session);
+        AiMessage existing = conversationService.findAssistant(
+                userId, session, request.clientRequestId());
+        if (existing != null) {
+            AiConversationMessageResponse message = conversationService.toMessageResponse(existing);
+            return new AiStream(session, message.citations(),
+                    Flux.just(message.content()));
+        }
+
         Prepared prepared = prepare(userId, request);
-        conversationService.appendUser(userId, prepared.sessionId(), prepared.userMessage());
+        String lockToken = conversationLock.tryLock(conversation.getId());
+        if (lockToken == null) {
+            throw new BizException(ErrorCode.CONFLICT, "上一条消息还在生成，请稍候");
+        }
+        try {
+            conversationService.appendUser(userId, session, prepared.userMessage(),
+                    request.clientRequestId());
+        } catch (Exception ex) {
+            conversationLock.unlock(conversation.getId(), lockToken);
+            throw ex;
+        }
         Flux<String> tokens = Flux.defer(() -> {
             StringBuilder answer = new StringBuilder();
             AtomicBoolean persisted = new AtomicBoolean(false);
@@ -154,16 +194,24 @@ public class AiChatService {
                             }
                             String value = answer.length() == 0 ? FALLBACK_ANSWER : answer.toString();
                             try {
-                                conversationService.appendAssistant(userId, prepared.sessionId(), value,
-                                        prepared.citations(), !failed.get());
+                                conversationService.appendAssistant(userId, session, value,
+                                        prepared.citations(), !failed.get(),
+                                        request.clientRequestId());
                             } catch (Exception ex) {
                                 log.warn("AI assistant message persist failed: conversationId={}, error={}",
-                                        prepared.sessionId(), ex.getMessage());
+                                        session, ex.getMessage());
                             }
                         }
-                    });
+                    })
+                    .doFinally(signal -> conversationLock.unlock(conversation.getId(), lockToken));
         });
-        return new AiStream(prepared.sessionId(), prepared.citations(), tokens);
+        return new AiStream(session, prepared.citations(), tokens);
+    }
+
+    private AiChatResponse existingChatResponse(String session, AiMessage existing) {
+        AiConversationMessageResponse message = conversationService.toMessageResponse(existing);
+        return new AiChatResponse(session, message.content(),
+                message.modelAvailable(), message.citations());
     }
 
     public AiHistoryResponse history(Long userId, String sessionId) {

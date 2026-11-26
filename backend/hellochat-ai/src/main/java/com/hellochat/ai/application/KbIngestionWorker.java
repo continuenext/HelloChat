@@ -25,6 +25,9 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import jakarta.annotation.PreDestroy;
 
@@ -53,6 +56,12 @@ public class KbIngestionWorker {
         thread.setDaemon(true);
         return thread;
     });
+    private final ScheduledExecutorService heartbeatExecutor =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "kb-ingest-heartbeat");
+                thread.setDaemon(true);
+                return thread;
+            });
     private final AtomicBoolean busy = new AtomicBoolean(false);
 
     public KbIngestionWorker(KbIngestJobMapper jobMapper,
@@ -90,7 +99,7 @@ public class KbIngestionWorker {
         boolean submitted = false;
         try {
             LocalDateTime now = LocalDateTime.now();
-            jobMapper.recoverStuck(now, now.minusMinutes(5));
+            jobMapper.recoverStuck(now, now.minusMinutes(10));
             KbIngestJob job = jobMapper.selectNextPending(now);
             if (job == null || jobMapper.claim(job.getId(), now) == 0) {
                 return;
@@ -113,6 +122,7 @@ public class KbIngestionWorker {
     @PreDestroy
     public void shutdown() {
         executor.shutdownNow();
+        heartbeatExecutor.shutdownNow();
     }
 
     private void process(KbIngestJob job) {
@@ -122,6 +132,14 @@ public class KbIngestionWorker {
             return;
         }
         long ingestStarted = System.nanoTime();
+        ScheduledFuture<?> heartbeat = heartbeatExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                jobMapper.heartbeat(job.getId(), LocalDateTime.now());
+            } catch (Exception ex) {
+                log.warn("kb job heartbeat failed: jobId={}, error={}",
+                        job.getId(), ex.getMessage());
+            }
+        }, 30, 30, TimeUnit.SECONDS);
         try {
             int version = document.getVersion() == null ? 1 : document.getVersion();
             document.setStatus(KbDocument.STATUS_PROCESSING);
@@ -177,6 +195,16 @@ public class KbIngestionWorker {
             if (error.length() > 500) {
                 error = error.substring(0, 500);
             }
+            // 失败时清理本次可能写入的部分向量和切片，避免失败文档进入检索
+            try {
+                ragService.deleteDocument(document.getId());
+                chunkMapper.delete(new LambdaQueryWrapper<KbChunk>()
+                        .eq(KbChunk::getDocumentId, document.getId()));
+            } catch (Exception cleanupEx) {
+                log.warn("kb cleanup after failure failed: documentId={}, error={}",
+                        document.getId(), cleanupEx.getMessage());
+            }
+            document.setChunkCount(0);
             document.setErrorMessage(error);
             document.setUpdatedAt(LocalDateTime.now());
             int attempts = (job.getAttempts() == null ? 0 : job.getAttempts()) + 1;
@@ -197,6 +225,7 @@ public class KbIngestionWorker {
             log.warn("kb document indexing failed: documentId={}, error={}",
                     document.getId(), error);
         } finally {
+            heartbeat.cancel(false);
             ingestTimer.record(java.time.Duration.ofNanos(
                     System.nanoTime() - ingestStarted));
         }

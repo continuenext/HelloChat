@@ -17,6 +17,7 @@ public class AiMessage {
     private Long conversationId;
     private Long userId;
     private String role;
+    private String clientRequestId;
     private String content;
     private String citationsJson;
     private Integer modelAvailable;
@@ -30,6 +31,8 @@ public class AiMessage {
     public void setUserId(Long userId) { this.userId = userId; }
     public String getRole() { return role; }
     public void setRole(String role) { this.role = role; }
+    public String getClientRequestId() { return clientRequestId; }
+    public void setClientRequestId(String clientRequestId) { this.clientRequestId = clientRequestId; }
     public String getContent() { return content; }
     public void setContent(String content) { this.content = content; }
     public String getCitationsJson() { return citationsJson; }

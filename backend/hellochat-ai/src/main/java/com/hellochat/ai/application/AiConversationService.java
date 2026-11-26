@@ -135,7 +135,7 @@ public class AiConversationService {
         }
         List<AiMessage> messages = new ArrayList<>(messageMapper.selectList(wrapper));
         Collections.reverse(messages);
-        return messages.stream().map(this::toMessageResponse).toList();
+        return messages.stream().map(this::toMessageResponseInternal).toList();
     }
 
     public List<AiChatTurn> historyTurns(Long userId, String sessionId, int limit) {
@@ -156,20 +156,29 @@ public class AiConversationService {
     }
 
     @Transactional
-    public void appendUser(Long userId, String sessionId, String content) {
+    public void appendUser(Long userId, String sessionId, String content,
+                           String clientRequestId) {
         AiConversation conversation = requireOwned(userId, sessionId);
+        String requestId = normalizeRequestId(clientRequestId);
+        if (findMessage(conversation.getId(), AiMessage.ROLE_USER, requestId) != null) {
+            return;
+        }
         AiMessage message = new AiMessage();
         message.setConversationId(conversation.getId());
         message.setUserId(userId);
         message.setRole(AiMessage.ROLE_USER);
+        message.setClientRequestId(requestId);
         message.setContent(content);
         message.setModelAvailable(1);
         message.setCreatedAt(LocalDateTime.now());
         try {
             messageMapper.insert(message);
         } catch (DuplicateKeyException ex) {
-            // 极少见的主键冲突，保持幂等
-            log.warn("AI user message insert raced: conversationId={}", conversation.getId());
+            // 同一个 clientRequestId 的重试：已有记录时直接返回
+            if (findMessage(conversation.getId(), AiMessage.ROLE_USER, requestId) != null) {
+                return;
+            }
+            throw ex;
         }
         if (AiConversation.DEFAULT_TITLE.equals(conversation.getTitle())
                 || conversation.getTitle() == null || conversation.getTitle().isBlank()) {
@@ -183,12 +192,18 @@ public class AiConversationService {
 
     @Transactional
     public void appendAssistant(Long userId, String sessionId, String content,
-                                List<AiCitation> citations, boolean modelAvailable) {
+                                List<AiCitation> citations, boolean modelAvailable,
+                                String clientRequestId) {
         AiConversation conversation = requireOwned(userId, sessionId);
+        String requestId = normalizeRequestId(clientRequestId);
+        if (findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId) != null) {
+            return;
+        }
         AiMessage message = new AiMessage();
         message.setConversationId(conversation.getId());
         message.setUserId(userId);
         message.setRole(AiMessage.ROLE_ASSISTANT);
+        message.setClientRequestId(requestId);
         message.setContent(content);
         message.setModelAvailable(modelAvailable ? 1 : 0);
         message.setCitationsJson(serializeCitations(citations));
@@ -196,12 +211,31 @@ public class AiConversationService {
         try {
             messageMapper.insert(message);
         } catch (DuplicateKeyException ex) {
-            log.warn("AI assistant message insert raced: conversationId={}", conversation.getId());
+            if (findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId) != null) {
+                return;
+            }
+            throw ex;
         }
         conversation.setLastMessagePreview(preview(content));
         conversation.setLastMessageAt(LocalDateTime.now());
         conversation.setUpdatedAt(LocalDateTime.now());
         conversationMapper.updateById(conversation);
+    }
+
+    /**
+     * 幂等查询：同一会话同一 clientRequestId 已经生成过回答时直接返回。
+     */
+    public AiMessage findAssistant(Long userId, String sessionId, String clientRequestId) {
+        String requestId = normalizeRequestId(clientRequestId);
+        if (requestId == null) {
+            return null;
+        }
+        AiConversation conversation = requireOwned(userId, sessionId);
+        return findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId);
+    }
+
+    public AiConversationMessageResponse toMessageResponse(AiMessage message) {
+        return toMessageResponseInternal(message);
     }
 
     public AiConversation requireOwned(Long userId, String sessionId) {
@@ -226,6 +260,25 @@ public class AiConversationService {
         return conversation;
     }
 
+    private AiMessage findMessage(Long conversationId, String role, String requestId) {
+        if (requestId == null) {
+            return null;
+        }
+        return messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getConversationId, conversationId)
+                .eq(AiMessage::getRole, role)
+                .eq(AiMessage::getClientRequestId, requestId)
+                .last("LIMIT 1"));
+    }
+
+    private String normalizeRequestId(String clientRequestId) {
+        if (clientRequestId == null || clientRequestId.isBlank()) {
+            return null;
+        }
+        String value = clientRequestId.trim();
+        return value.length() > 64 ? value.substring(0, 64) : value;
+    }
+
     private AiConversationResponse toResponse(AiConversation conversation) {
         return new AiConversationResponse(
                 conversation.getId(),
@@ -236,7 +289,7 @@ public class AiConversationService {
                 conversation.getUpdatedAt() == null ? null : conversation.getUpdatedAt().toString());
     }
 
-    private AiConversationMessageResponse toMessageResponse(AiMessage message) {
+    private AiConversationMessageResponse toMessageResponseInternal(AiMessage message) {
         return new AiConversationMessageResponse(
                 message.getId(),
                 AiMessage.ROLE_USER.equals(message.getRole()) ? "user" : "assistant",

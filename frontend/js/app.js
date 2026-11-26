@@ -4532,8 +4532,12 @@
     };
     let streamError = '';
     try {
+      const clientRequestId = 'ai_' + Date.now().toString(36) + '_' +
+        Math.random().toString(36).slice(2, 10);
       await window.HCApi.streamRequest('/ai/chat/stream', {
-        sessionId: conversationId, message: text
+        sessionId: conversationId,
+        clientRequestId,
+        message: text
       }, (event, data) => {
         if (event === 'meta') {
           assistant.citations = (data && data.citations) || [];

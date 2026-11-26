@@ -29,6 +29,13 @@ public interface KbIngestJobMapper extends BaseMapper<KbIngestJob> {
 
     @Update("""
             UPDATE hc_ai_kb_job
+            SET updated_at = #{now}
+            WHERE id = #{id} AND status = 1
+            """)
+    int heartbeat(@Param("id") Long id, @Param("now") LocalDateTime now);
+
+    @Update("""
+            UPDATE hc_ai_kb_job
             SET status = 0, next_retry_at = #{now}, updated_at = #{now}
             WHERE status = 1 AND updated_at < #{before}
             """)

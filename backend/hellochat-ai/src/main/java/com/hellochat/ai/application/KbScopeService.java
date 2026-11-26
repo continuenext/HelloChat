@@ -141,7 +141,7 @@ public class KbScopeService {
         if (item.wholeKb()) {
             for (KbDocument document : documentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                     .eq(KbDocument::getKbId, item.kbId())
-                    .ne(KbDocument::getStatus, KbDocument.STATUS_DELETED))) {
+                    .eq(KbDocument::getStatus, KbDocument.STATUS_READY))) {
                 result.add(document.getId());
             }
             return result;
@@ -153,7 +153,7 @@ public class KbScopeService {
         for (KbDocument document : documentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                 .eq(KbDocument::getKbId, item.kbId())
                 .in(KbDocument::getFolderId, folderIds)
-                .ne(KbDocument::getStatus, KbDocument.STATUS_DELETED))) {
+                .eq(KbDocument::getStatus, KbDocument.STATUS_READY))) {
             result.add(document.getId());
         }
         return result;
