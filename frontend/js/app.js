@@ -271,6 +271,10 @@
   let aiConversationsLoading = false;
   let aiMessagesLoading = false;
   let aiSending = false;
+  let aiRegenerating = false;
+  let aiStreamController = null;
+  let aiHasEarlier = false;
+  let aiLoadingEarlier = false;
   let loginMode = 'login';
   let emojiOpen = false;
   let momentDraft = '';
@@ -424,6 +428,13 @@
     aiConversationsLoading = false;
     aiMessagesLoading = false;
     aiSending = false;
+    aiRegenerating = false;
+    aiHasEarlier = false;
+    aiLoadingEarlier = false;
+    if (aiStreamController) {
+      aiStreamController.abort();
+      aiStreamController = null;
+    }
     kbFolderTree = [];
     kbSelectedFolderId = null;
     personalKbs = [];
@@ -1984,10 +1995,16 @@
         const location = captureCitationLocation(citation);
         const title = (citation.folderPath ? citation.folderPath + ' / ' : '')
           + (citation.title || '知识库');
-        return '<div class="ai-citation" title="' + esc(citation.snippet || '') + '">' +
+        return '<div class="ai-citation" role="button" tabindex="0" data-action="toggle-citation" ' +
+          'title="' + esc(citation.snippet || '') + '">' +
           '<span class="ai-citation-index">' + (index + 1) + '</span>' +
-          '<span class="ai-citation-title" title="' + esc(title) + '">' + esc(title) +
-          (location ? ' · ' + esc(location) : '') + '</span>' +
+          '<span class="ai-citation-body">' +
+            '<span class="ai-citation-title" title="' + esc(title) + '">' + esc(title) +
+            (location ? ' · ' + esc(location) : '') + '</span>' +
+            (citation.snippet
+              ? '<span class="ai-citation-snippet">' + esc(citation.snippet) + '</span>'
+              : '') +
+          '</span>' +
         '</div>';
       }).join('') + '</div>';
   }
@@ -4291,7 +4308,7 @@
     return conversation && conversation.title ? conversation.title : 'AI 助手';
   }
 
-  function aiMessageRowHtml(message) {
+  function aiMessageRowHtml(message, isLastAssistant) {
     const role = message.role === 'user' ? 'user' : 'assistant';
     const roleLabel = role === 'user' ? '我' : 'AI';
     if (role === 'assistant' && message.thinking) {
@@ -4299,13 +4316,43 @@
         '<div class="ai-bubble ai-thinking">正在思考' +
         '<span class="typing"><span></span><span></span><span></span></span></div></div>';
     }
-    const content = esc(message.content || '').replace(/\n/g, '<br>');
+    let content;
+    if (role === 'assistant' && window.HCMarkdown) {
+      content = window.HCMarkdown.render(message.content || '');
+    } else {
+      content = esc(message.content || '').replace(/\n/g, '<br>');
+    }
     const fallback = message.modelAvailable === false
       ? '<div class="ai-fallback-tag">模型暂不可用，已返回降级提示</div>' : '';
+    const stopped = message.stopped
+      ? '<div class="ai-fallback-tag">已停止生成</div>' : '';
+    let actions = '';
+    if (role === 'assistant' && !message.thinking && !message.streaming) {
+      const persisted = message.id && !String(message.id).startsWith('tmp_');
+      const like = message.feedback === 'LIKE';
+      const dislike = message.feedback === 'DISLIKE';
+      actions = '<div class="ai-msg-actions">' +
+        (persisted
+          ? '<button type="button" class="ai-action' + (like ? ' active' : '') + '" ' +
+              'data-action="ai-feedback" data-message-id="' + esc(String(message.id)) + '" ' +
+              'data-feedback="LIKE" aria-pressed="' + (like ? 'true' : 'false') + '" ' +
+              'title="回答有帮助">👍</button>' +
+            '<button type="button" class="ai-action' + (dislike ? ' active' : '') + '" ' +
+              'data-action="ai-feedback" data-message-id="' + esc(String(message.id)) + '" ' +
+              'data-feedback="DISLIKE" aria-pressed="' + (dislike ? 'true' : 'false') + '" ' +
+              'title="回答没帮助">👎</button>'
+          : '') +
+        (isLastAssistant
+          ? '<button type="button" class="ai-action ai-action-text" data-action="ai-regenerate" ' +
+              'title="重新生成回答"' + (aiRegenerating ? ' disabled' : '') + '>' +
+              (aiRegenerating ? '生成中…' : '重新生成') + '</button>'
+          : '') +
+      '</div>';
+    }
     return '<div class="ai-msg ' + role + '">' +
       '<div class="ai-role">' + roleLabel + '</div>' +
-      '<div class="ai-bubble">' + content + fallback +
-        citationHtml(message.citations) + '</div></div>';
+      '<div class="ai-bubble">' + content + fallback + stopped +
+        citationHtml(message.citations) + '</div>' + actions + '</div>';
   }
 
   function aiEmptyHtml() {
@@ -4328,7 +4375,20 @@
       return '<div class="ai-list-loading"><span class="kb-spinner"></span>加载对话…</div>';
     }
     if (!aiMessages.length) return aiEmptyHtml();
-    return aiMessages.map(aiMessageRowHtml).join('');
+    let lastAssistant = -1;
+    for (let i = aiMessages.length - 1; i >= 0; i -= 1) {
+      if (aiMessages[i].role === 'assistant') {
+        lastAssistant = i;
+        break;
+      }
+    }
+    const older = aiHasEarlier
+      ? '<div class="ai-load-older"><button type="button" class="btn-soft" ' +
+        'data-action="load-older-ai"' + (aiLoadingEarlier ? ' disabled' : '') + '>' +
+        (aiLoadingEarlier ? '加载中…' : '加载更早消息') + '</button></div>'
+      : '';
+    return older + aiMessages.map((message, index) =>
+      aiMessageRowHtml(message, index === lastAssistant)).join('');
   }
 
   function aiViewHtml() {
@@ -4357,20 +4417,30 @@
         aiScopeRowHtml() +
         '<div class="composer-box">' +
           '<textarea id="aiInput" rows="1" maxlength="4000" ' +
-            'placeholder="' + (aiSending ? 'AI 正在回答…' : '输入问题，Enter 发送 · Shift+Enter 换行') + '"' +
-            (aiSending ? ' disabled' : '') + '></textarea>' +
-          '<button class="send-btn" data-action="send-ai" title="发送"' +
-            (aiSending ? ' disabled' : '') + '><svg><use href="#i-send"/></svg></button>' +
+            'placeholder="' + (aiSending || aiRegenerating
+              ? (aiRegenerating ? '正在重新生成…' : 'AI 正在回答…')
+              : '输入问题，Enter 发送 · Shift+Enter 换行') + '"' +
+            (aiSending || aiRegenerating ? ' disabled' : '') + '></textarea>' +
+          (aiSending
+            ? '<button class="send-btn stop-btn" data-action="stop-ai" title="停止生成">' +
+              '<span class="stop-square"></span></button>'
+            : '<button class="send-btn" data-action="send-ai" title="发送"' +
+              (aiRegenerating ? ' disabled' : '') +
+              '><svg><use href="#i-send"/></svg></button>') +
         '</div>' +
       '</div>' +
     '</div>';
   }
 
-  function renderAiMessagesOnly() {
+  function renderAiMessagesOnly(keepScroll) {
     const box = $('#aiMessages');
     if (!box) return;
+    const previousHeight = box.scrollHeight;
+    const previousTop = box.scrollTop;
     box.innerHTML = aiMessagesHtmlView();
-    box.scrollTop = box.scrollHeight;
+    box.scrollTop = keepScroll
+      ? box.scrollHeight - previousHeight + previousTop
+      : box.scrollHeight;
   }
 
   async function loadAiConversations() {
@@ -4400,24 +4470,60 @@
     }
   }
 
-  async function loadAiConversationData(conversationId) {
-    aiMessagesLoading = true;
-    const [messages, scope] = await Promise.all([
-      window.HCApi.request('/ai/conversations/' + encodeURIComponent(conversationId) + '/messages?limit=100'),
-      window.HCApi.request('/ai/chat/scope?sessionId=' + encodeURIComponent(conversationId))
-        .catch(() => null)
-    ]);
-    aiMessages = (messages || []).map((message) => ({
+  function aiMessageFromServer(message) {
+    return {
       id: String(message.id),
       role: message.role,
       content: message.content || '',
       citations: message.citations || [],
       modelAvailable: message.modelAvailable !== false,
       createdAt: message.createdAt,
+      feedback: message.feedback || null,
+      stopped: false,
       thinking: false
-    }));
+    };
+  }
+
+  async function loadAiConversationData(conversationId) {
+    aiMessagesLoading = true;
+    aiHasEarlier = false;
+    aiLoadingEarlier = false;
+    const [messages, scope] = await Promise.all([
+      // 多取一条用于判断是否还有更早消息；界面只展示最近 50 条。
+      window.HCApi.request('/ai/conversations/' + encodeURIComponent(conversationId) + '/messages?limit=51'),
+      window.HCApi.request('/ai/chat/scope?sessionId=' + encodeURIComponent(conversationId))
+        .catch(() => null)
+    ]);
+    const items = messages || [];
+    aiHasEarlier = items.length > 50;
+    aiMessages = (items.length > 50 ? items.slice(items.length - 50) : items)
+      .map(aiMessageFromServer);
     aiScope = scope || null;
     aiMessagesLoading = false;
+  }
+
+  async function loadEarlierAiMessages() {
+    if (aiLoadingEarlier || !aiHasEarlier || !aiConversationId || !aiMessages.length) return;
+    const beforeId = aiMessages[0].id;
+    if (!/^\d+$/.test(String(beforeId))) return;
+    aiLoadingEarlier = true;
+    renderAiMessagesOnly(true);
+    try {
+      const items = await window.HCApi.request('/ai/conversations/' +
+        encodeURIComponent(aiConversationId) + '/messages?limit=51&beforeId=' +
+        encodeURIComponent(beforeId)) || [];
+      const seen = new Set(aiMessages.map((message) => String(message.id)));
+      const older = items.map(aiMessageFromServer)
+        .filter((message) => !seen.has(String(message.id)));
+      aiMessages = older.concat(aiMessages);
+      aiHasEarlier = items.length > 50;
+      aiLoadingEarlier = false;
+      renderAiMessagesOnly(true);
+    } catch (e) {
+      aiLoadingEarlier = false;
+      renderAiMessagesOnly(true);
+      handleLoadError(e);
+    }
   }
 
   async function openAiConversation(conversationId) {
@@ -4444,6 +4550,9 @@
     aiScope = null;
     aiMessagesLoading = false;
     aiSending = false;
+    aiRegenerating = false;
+    aiHasEarlier = false;
+    aiLoadingEarlier = false;
     mobileContentOpen = true;
     listQuery = '';
     render();
@@ -4490,7 +4599,7 @@
   }
 
   async function sendAiMessageView() {
-    if (aiSending) return;
+    if (aiSending || aiRegenerating) return;
     const input = $('#aiInput');
     const text = input ? input.value.trim() : '';
     if (!text) return;
@@ -4517,11 +4626,15 @@
     const assistant = {
       id: 'tmp_a_' + Date.now().toString(36), role: 'assistant', content: '',
       citations: [], modelAvailable: true, createdAt: new Date().toISOString(),
-      thinking: true, streaming: true
+      feedback: null, thinking: true, streaming: true
     };
     aiMessages.push(assistant);
     renderAiMessagesOnly();
     renderMain();
+    const controller = new AbortController();
+    aiStreamController = controller;
+    let completed = false;
+    let aborted = false;
     let renderTimer = null;
     const scheduleRender = () => {
       if (renderTimer) return;
@@ -4545,20 +4658,37 @@
           assistant.thinking = false;
           assistant.content += (data && data.content) || '';
           scheduleRender();
+        } else if (event === 'done') {
+          completed = true;
+          if (data && data.messageId) {
+            assistant.id = String(data.messageId);
+          }
         } else if (event === 'error') {
           streamError = (data && data.message) || 'AI 生成失败';
         }
-      });
+      }, { signal: controller.signal });
     } catch (e) {
-      streamError = e.message || 'AI 生成失败';
+      if (e && e.name === 'AbortError') {
+        aborted = true;
+      } else {
+        streamError = e.message || 'AI 生成失败';
+      }
     } finally {
       if (renderTimer) {
         clearTimeout(renderTimer);
         renderTimer = null;
       }
+      if (aiStreamController === controller) aiStreamController = null;
       assistant.thinking = false;
       assistant.streaming = false;
-      if (streamError) {
+      const stopped = (controller.stopped || aborted) && !completed;
+      if (stopped) {
+        assistant.stopped = Boolean(assistant.content);
+        if (!assistant.content) {
+          const index = aiMessages.indexOf(assistant);
+          if (index >= 0) aiMessages.splice(index, 1);
+        }
+      } else if (streamError) {
         assistant.content = assistant.content || ('AI 生成失败：' + streamError);
         assistant.modelAvailable = false;
         toast(streamError);
@@ -4567,6 +4697,65 @@
         assistant.modelAvailable = false;
       }
       aiSending = false;
+      renderMain();
+      await refreshAiConversationList();
+    }
+  }
+
+  function stopAiGeneration() {
+    if (!aiStreamController) return;
+    const controller = aiStreamController;
+    const conversationId = aiConversationId;
+    if (conversationId) {
+      // 先通知后端取消，再断开本地 SSE；即使后端未及时收到，断开也会触发取消。
+      window.HCApi.request('/ai/chat/cancel?sessionId=' + encodeURIComponent(conversationId), {
+        method: 'POST'
+      }).catch(() => null);
+    }
+    controller.stopped = true;
+    controller.abort();
+  }
+
+  async function setAiFeedback(messageId, feedback) {
+    if (!aiConversationId) return;
+    const message = aiMessages.find((item) => String(item.id) === String(messageId));
+    if (!message) return;
+    const next = message.feedback === feedback ? 'NONE' : feedback;
+    try {
+      const updated = await window.HCApi.request('/ai/conversations/' +
+        encodeURIComponent(aiConversationId) + '/messages/' +
+        encodeURIComponent(String(messageId)) + '/feedback', {
+        method: 'POST',
+        body: { feedback: next }
+      });
+      message.feedback = updated && updated.feedback ? updated.feedback : null;
+      renderAiMessagesOnly(true);
+    } catch (e) {
+      handleLoadError(e);
+    }
+  }
+
+  async function regenerateAiAnswer() {
+    if (aiSending || aiRegenerating || !aiConversationId) return;
+    const lastAssistant = [...aiMessages].reverse()
+      .find((message) => message.role === 'assistant' && !message.thinking);
+    if (!lastAssistant) return;
+    aiRegenerating = true;
+    renderMain();
+    try {
+      const result = await window.HCApi.request('/ai/conversations/' +
+        encodeURIComponent(aiConversationId) + '/regenerate', { method: 'POST' });
+      lastAssistant.id = result.messageId ? String(result.messageId) : lastAssistant.id;
+      lastAssistant.content = result.answer || '';
+      lastAssistant.citations = result.citations || [];
+      lastAssistant.modelAvailable = result.modelAvailable !== false;
+      lastAssistant.feedback = null;
+      lastAssistant.stopped = false;
+      toast('已重新生成');
+    } catch (e) {
+      handleLoadError(e);
+    } finally {
+      aiRegenerating = false;
       renderMain();
       await refreshAiConversationList();
     }
@@ -4750,11 +4939,17 @@
       toast('当前还没有对话');
       return;
     }
+    if (aiSending) {
+      toast('请先停止生成，再清空对话');
+      return;
+    }
     if (!confirm('清空当前 AI 对话？AI 将不再记得本次上下文。')) return;
     try {
       await window.HCApi.request('/ai/conversations/' +
         encodeURIComponent(aiConversationId) + '/messages', { method: 'DELETE' });
       aiMessages = [];
+      aiHasEarlier = false;
+      aiLoadingEarlier = false;
       const conversation = currentAiConversation();
       if (conversation) {
         conversation.preview = null;
@@ -6965,6 +7160,23 @@
       case 'send-ai':
         sendAiMessageView();
         break;
+      case 'stop-ai':
+        stopAiGeneration();
+        break;
+      case 'load-older-ai':
+        loadEarlierAiMessages();
+        break;
+      case 'ai-feedback':
+        setAiFeedback(element.dataset.messageId, element.dataset.feedback);
+        break;
+      case 'ai-regenerate':
+        regenerateAiAnswer();
+        break;
+      case 'toggle-citation': {
+        const citation = element.closest('.ai-citation');
+        if (citation) citation.classList.toggle('open');
+        break;
+      }
       case 'ai-suggestion':
         aiSuggestion(element.dataset.prompt || '');
         break;

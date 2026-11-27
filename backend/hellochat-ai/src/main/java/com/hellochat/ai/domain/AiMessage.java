@@ -21,6 +21,8 @@ public class AiMessage {
     private String content;
     private String citationsJson;
     private Integer modelAvailable;
+    private String feedback;
+    private LocalDateTime feedbackAt;
     private LocalDateTime createdAt;
 
     public Long getId() { return id; }
@@ -39,6 +41,10 @@ public class AiMessage {
     public void setCitationsJson(String citationsJson) { this.citationsJson = citationsJson; }
     public Integer getModelAvailable() { return modelAvailable; }
     public void setModelAvailable(Integer modelAvailable) { this.modelAvailable = modelAvailable; }
+    public String getFeedback() { return feedback; }
+    public void setFeedback(String feedback) { this.feedback = feedback; }
+    public LocalDateTime getFeedbackAt() { return feedbackAt; }
+    public void setFeedbackAt(LocalDateTime feedbackAt) { this.feedbackAt = feedbackAt; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 }

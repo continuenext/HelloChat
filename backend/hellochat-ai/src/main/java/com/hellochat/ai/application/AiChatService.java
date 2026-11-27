@@ -27,11 +27,16 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.SignalType;
+import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 
 @Service
@@ -58,6 +63,10 @@ public class AiChatService {
     private final boolean enabled;
     private final String modelName;
     private final Counter fallbackCounter;
+    /**
+     * 本实例正在生成的流。显式停止优先走这里；多实例部署时需要改成 Redis Pub/Sub。
+     */
+    private final Map<String, StreamControl> activeStreams = new ConcurrentHashMap<>();
 
     public AiChatService(ChatClient chatClient,
                          RagService ragService,
@@ -117,16 +126,18 @@ public class AiChatService {
                 throw new IllegalStateException("empty model response");
             }
             recordChatUsage(userId, usageOf(response), prepared.prompt(), answer);
-            conversationService.appendAssistant(userId, session, answer,
+            AiMessage saved = conversationService.appendAssistant(userId, session, answer,
                     prepared.citations(), true, request.clientRequestId());
-            return new AiChatResponse(session, answer, true, prepared.citations());
+            return new AiChatResponse(session, answer, true, prepared.citations(),
+                    saved == null ? null : saved.getId());
         } catch (Exception ex) {
             outcome = "fallback";
             fallbackCounter.increment();
             log.warn("AI chat model failed: model={}, error={}", modelName, ex.getMessage());
-            conversationService.appendAssistant(userId, session, FALLBACK_ANSWER,
+            AiMessage saved = conversationService.appendAssistant(userId, session, FALLBACK_ANSWER,
                     prepared.citations(), false, request.clientRequestId());
-            return new AiChatResponse(session, FALLBACK_ANSWER, false, prepared.citations());
+            return new AiChatResponse(session, FALLBACK_ANSWER, false, prepared.citations(),
+                    saved == null ? null : saved.getId());
         } finally {
             conversationLock.unlock(conversation.getId(), lockToken);
             Timer.builder("hellochat.ai.chat")
@@ -148,7 +159,7 @@ public class AiChatService {
         if (existing != null) {
             AiConversationMessageResponse message = conversationService.toMessageResponse(existing);
             return new AiStream(session, message.citations(),
-                    Flux.just(message.content()));
+                    Flux.just(message.content()), existing::getId);
         }
 
         Prepared prepared = prepare(userId, request);
@@ -163,11 +174,39 @@ public class AiChatService {
             conversationLock.unlock(conversation.getId(), lockToken);
             throw ex;
         }
+        StreamControl control = new StreamControl();
+        String streamKey = streamKey(userId, conversation.getId());
+        activeStreams.put(streamKey, control);
+        AtomicReference<Long> messageId = new AtomicReference<>();
         Flux<String> tokens = Flux.defer(() -> {
             StringBuilder answer = new StringBuilder();
             AtomicBoolean persisted = new AtomicBoolean(false);
             AtomicBoolean failed = new AtomicBoolean(false);
             AtomicReference<Usage> usageRef = new AtomicReference<>();
+            java.util.function.Consumer<Boolean> persist = complete -> {
+                if (!persisted.compareAndSet(false, true)) {
+                    return;
+                }
+                if (answer.length() == 0 && !complete) {
+                    // 还没产出任何内容就被停止：保留用户消息，不写空的 assistant 消息。
+                    return;
+                }
+                String value = answer.length() == 0 ? FALLBACK_ANSWER : answer.toString();
+                boolean available = !failed.get() && answer.length() > 0;
+                if (available) {
+                    recordChatUsage(userId, usageRef.get(), prepared.prompt(), value);
+                }
+                try {
+                    AiMessage saved = conversationService.appendAssistant(userId, session, value,
+                            prepared.citations(), available, request.clientRequestId());
+                    if (saved != null) {
+                        messageId.set(saved.getId());
+                    }
+                } catch (Exception ex) {
+                    log.warn("AI assistant message persist failed: conversationId={}, error={}",
+                            session, ex.getMessage());
+                }
+            };
             return requestSpec(prepared)
                     .stream()
                     .chatResponse()
@@ -187,31 +226,101 @@ public class AiChatService {
                         answer.append(FALLBACK_ANSWER);
                         return Flux.just(FALLBACK_ANSWER);
                     })
-                    .doOnComplete(() -> {
-                        if (persisted.compareAndSet(false, true)) {
-                            String value = answer.length() == 0 ? FALLBACK_ANSWER : answer.toString();
-                            if (!failed.get()) {
-                                recordChatUsage(userId, usageRef.get(), prepared.prompt(), value);
-                            }
-                            try {
-                                conversationService.appendAssistant(userId, session, value,
-                                        prepared.citations(), !failed.get(),
-                                        request.clientRequestId());
-                            } catch (Exception ex) {
-                                log.warn("AI assistant message persist failed: conversationId={}, error={}",
-                                        session, ex.getMessage());
-                            }
+                    .doOnComplete(() -> persist.accept(true))
+                    // 客户端断开或显式停止：把已经生成的部分落库，避免刷新后丢失。
+                    .doOnCancel(() -> persist.accept(false))
+                    .doFinally(signal -> {
+                        if (signal == SignalType.CANCEL) {
+                            persist.accept(false);
                         }
-                    })
-                    .doFinally(signal -> conversationLock.unlock(conversation.getId(), lockToken));
+                        activeStreams.remove(streamKey, control);
+                        conversationLock.unlock(conversation.getId(), lockToken);
+                    });
         });
-        return new AiStream(session, prepared.citations(), tokens);
+        Flux<String> cancellable = tokens.takeUntilOther(control.signal.asMono());
+        return new AiStream(session, prepared.citations(), cancellable, messageId::get);
+    }
+
+    /**
+     * 主动停止当前会话的流式生成。多实例部署时只能停止落在本实例的请求，
+     * 其他实例需要 Redis Pub/Sub 扩展。
+     */
+    public boolean cancel(Long userId, String sessionId) {
+        String session = normalizeSession(sessionId);
+        AiConversation conversation = conversationService.requireOwned(userId, session);
+        StreamControl control = activeStreams.get(streamKey(userId, conversation.getId()));
+        if (control == null) {
+            return false;
+        }
+        control.signal.tryEmitEmpty();
+        return true;
+    }
+
+    private String streamKey(Long userId, Long conversationId) {
+        return userId + ":" + conversationId;
+    }
+
+    /**
+     * 重新生成最后一条回答：删除旧的 assistant 消息，复用最后一条 user 消息重新调用模型。
+     * 当前为非流式，前端点击后等待完整回答；后续可以和流式接口合并。
+     */
+    public AiChatResponse regenerate(Long userId, String sessionId) {
+        String session = normalizeSession(sessionId);
+        AiConversation conversation = conversationService.requireOwned(userId, session);
+        String lockToken = conversationLock.tryLock(conversation.getId());
+        if (lockToken == null) {
+            throw new BizException(ErrorCode.CONFLICT, "上一条消息还在生成，请稍候");
+        }
+        long start = System.nanoTime();
+        String outcome = "ok";
+        try {
+            AiMessage lastUser = conversationService.lastMessage(userId, session, AiMessage.ROLE_USER);
+            if (lastUser == null) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "没有可重新生成的问题");
+            }
+            AiMessage lastAssistant = conversationService.lastMessage(
+                    userId, session, AiMessage.ROLE_ASSISTANT);
+            String requestId = "regen_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            AiChatRequest request = new AiChatRequest(session, requestId, lastUser.getContent());
+            Prepared prepared = prepare(userId, request);
+            // 先完成配额/范围/检索等校验，再删除旧回答，避免校验失败时把已有回答弄丢。
+            if (lastAssistant != null && lastAssistant.getId() > lastUser.getId()) {
+                conversationService.deleteAssistantMessage(userId, session, lastAssistant.getId());
+            }
+            try {
+                ChatResponse response = requestSpec(prepared).call().chatResponse();
+                String answer = textOf(response);
+                if (answer == null || answer.isBlank()) {
+                    throw new IllegalStateException("empty model response");
+                }
+                recordChatUsage(userId, usageOf(response), prepared.prompt(), answer);
+                AiMessage saved = conversationService.appendAssistant(userId, session, answer,
+                        prepared.citations(), true, requestId);
+                return new AiChatResponse(session, answer, true, prepared.citations(),
+                        saved == null ? null : saved.getId());
+            } catch (Exception ex) {
+                outcome = "fallback";
+                fallbackCounter.increment();
+                log.warn("AI regenerate failed: model={}, error={}", modelName, ex.getMessage());
+                AiMessage saved = conversationService.appendAssistant(userId, session, FALLBACK_ANSWER,
+                        prepared.citations(), false, requestId);
+                return new AiChatResponse(session, FALLBACK_ANSWER, false, prepared.citations(),
+                        saved == null ? null : saved.getId());
+            }
+        } finally {
+            conversationLock.unlock(conversation.getId(), lockToken);
+            Timer.builder("hellochat.ai.regenerate")
+                    .tag("model", modelName)
+                    .tag("outcome", outcome)
+                    .register(meterRegistry)
+                    .record(System.nanoTime() - start, java.util.concurrent.TimeUnit.NANOSECONDS);
+        }
     }
 
     private AiChatResponse existingChatResponse(String session, AiMessage existing) {
         AiConversationMessageResponse message = conversationService.toMessageResponse(existing);
         return new AiChatResponse(session, message.content(),
-                message.modelAvailable(), message.citations());
+                message.modelAvailable(), message.citations(), existing.getId());
     }
 
     public AiHistoryResponse history(Long userId, String sessionId) {
@@ -318,9 +427,11 @@ public class AiChatService {
                 ? 0 : usage.getPromptTokens();
         long completion = usage == null || usage.getCompletionTokens() == null
                 ? 0 : usage.getCompletionTokens();
-        if (prompt <= 0 && completion <= 0) {
-            // 部分兼容接口不返回 usage，用字符数估算，保证配额仍然生效
+        // 部分兼容接口不返回 usage，或流式只返回部分字段时，用字符数补齐，保证配额仍然生效
+        if (prompt <= 0) {
             prompt = estimateTokens(promptText);
+        }
+        if (completion <= 0) {
             completion = estimateTokens(answerText);
         }
         aiUsageService.recordChat(userId, modelName, prompt, completion);
@@ -415,7 +526,12 @@ public class AiChatService {
     public record AiStream(
             String sessionId,
             List<AiCitation> citations,
-            Flux<String> tokens
+            Flux<String> tokens,
+            LongSupplier messageId
     ) {
+    }
+
+    private static final class StreamControl {
+        private final Sinks.Empty<Void> signal = Sinks.empty();
     }
 }

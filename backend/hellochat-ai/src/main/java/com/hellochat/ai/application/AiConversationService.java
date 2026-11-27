@@ -191,13 +191,14 @@ public class AiConversationService {
     }
 
     @Transactional
-    public void appendAssistant(Long userId, String sessionId, String content,
-                                List<AiCitation> citations, boolean modelAvailable,
-                                String clientRequestId) {
+    public AiMessage appendAssistant(Long userId, String sessionId, String content,
+                                     List<AiCitation> citations, boolean modelAvailable,
+                                     String clientRequestId) {
         AiConversation conversation = requireOwned(userId, sessionId);
         String requestId = normalizeRequestId(clientRequestId);
-        if (findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId) != null) {
-            return;
+        AiMessage existing = findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId);
+        if (existing != null) {
+            return existing;
         }
         AiMessage message = new AiMessage();
         message.setConversationId(conversation.getId());
@@ -211,8 +212,9 @@ public class AiConversationService {
         try {
             messageMapper.insert(message);
         } catch (DuplicateKeyException ex) {
-            if (findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId) != null) {
-                return;
+            AiMessage duplicate = findMessage(conversation.getId(), AiMessage.ROLE_ASSISTANT, requestId);
+            if (duplicate != null) {
+                return duplicate;
             }
             throw ex;
         }
@@ -220,6 +222,61 @@ public class AiConversationService {
         conversation.setLastMessageAt(LocalDateTime.now());
         conversation.setUpdatedAt(LocalDateTime.now());
         conversationMapper.updateById(conversation);
+        return message;
+    }
+
+    @Transactional
+    public AiConversationMessageResponse setFeedback(Long userId, String sessionId,
+                                                     Long messageId, String feedback) {
+        AiConversation conversation = requireOwned(userId, sessionId);
+        AiMessage message = messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getId, messageId)
+                .eq(AiMessage::getConversationId, conversation.getId())
+                .eq(AiMessage::getRole, AiMessage.ROLE_ASSISTANT)
+                .last("LIMIT 1"));
+        if (message == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "消息不存在");
+        }
+        String value = normalizeFeedback(feedback);
+        message.setFeedback(value);
+        message.setFeedbackAt(value == null ? null : LocalDateTime.now());
+        messageMapper.updateById(message);
+        return toMessageResponseInternal(message);
+    }
+
+    /**
+     * 取会话最后一条指定角色的消息，用于重新生成。
+     */
+    public AiMessage lastMessage(Long userId, String sessionId, String role) {
+        AiConversation conversation = requireOwned(userId, sessionId);
+        return messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getConversationId, conversation.getId())
+                .eq(AiMessage::getRole, role)
+                .orderByDesc(AiMessage::getId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 只允许删除本会话的 assistant 消息；重新生成前清掉旧回答。
+     */
+    @Transactional
+    public void deleteAssistantMessage(Long userId, String sessionId, Long messageId) {
+        AiConversation conversation = requireOwned(userId, sessionId);
+        messageMapper.delete(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getId, messageId)
+                .eq(AiMessage::getConversationId, conversation.getId())
+                .eq(AiMessage::getRole, AiMessage.ROLE_ASSISTANT));
+    }
+
+    private String normalizeFeedback(String feedback) {
+        if (feedback == null || feedback.isBlank() || "NONE".equalsIgnoreCase(feedback)) {
+            return null;
+        }
+        String value = feedback.trim().toUpperCase();
+        if (!"LIKE".equals(value) && !"DISLIKE".equals(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "feedback 不合法");
+        }
+        return value;
     }
 
     /**
@@ -296,7 +353,8 @@ public class AiConversationService {
                 message.getContent(),
                 deserializeCitations(message.getCitationsJson()),
                 message.getModelAvailable() == null || message.getModelAvailable() == 1,
-                message.getCreatedAt() == null ? null : message.getCreatedAt().toString());
+                message.getCreatedAt() == null ? null : message.getCreatedAt().toString(),
+                message.getFeedback());
     }
 
     private String normalizeTitle(String title) {

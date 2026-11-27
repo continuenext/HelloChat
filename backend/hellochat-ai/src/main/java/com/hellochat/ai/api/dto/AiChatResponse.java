@@ -6,7 +6,8 @@ public record AiChatResponse(
         String sessionId,
         String answer,
         boolean modelAvailable,
-        List<AiCitation> citations
+        List<AiCitation> citations,
+        Long messageId
 ) {
 }
 

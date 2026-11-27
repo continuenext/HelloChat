@@ -8,6 +8,7 @@ public record AiConversationMessageResponse(
         String content,
         List<AiCitation> citations,
         boolean modelAvailable,
-        String createdAt
+        String createdAt,
+        String feedback
 ) {
 }

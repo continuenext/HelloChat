@@ -4,6 +4,7 @@ import com.hellochat.ai.api.dto.AiChatRequest;
 import com.hellochat.ai.api.dto.AiChatResponse;
 import com.hellochat.ai.api.dto.AiConversationMessageResponse;
 import com.hellochat.ai.api.dto.AiConversationResponse;
+import com.hellochat.ai.api.dto.AiFeedbackRequest;
 import com.hellochat.ai.api.dto.AiHistoryResponse;
 import com.hellochat.ai.api.dto.AiKnowledgeRequest;
 import com.hellochat.ai.api.dto.AiQuotaResponse;
@@ -57,13 +58,24 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @RestController
 @RequestMapping("/api/v1/ai")
 public class AiController {
+
+    private static final ScheduledExecutorService HEARTBEAT = Executors.newSingleThreadScheduledExecutor(task -> {
+        Thread thread = new Thread(task, "ai-sse-heartbeat");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private final AiChatService aiChatService;
     private final AiConversationService aiConversationService;
@@ -124,20 +136,46 @@ public class AiController {
                     }
                 },
                 () -> {
-                    send(emitter, closed, "done", Map.of("sessionId", stream.sessionId()));
+                    Map<String, Object> data = new HashMap<>();
+                    data.put("sessionId", stream.sessionId());
+                    long messageId = stream.messageId() == null ? 0 : stream.messageId().getAsLong();
+                    if (messageId > 0) {
+                        data.put("messageId", messageId);
+                    }
+                    send(emitter, closed, "done", data);
                     if (closed.compareAndSet(false, true)) {
                         emitter.complete();
                     }
                 });
-        emitter.onCompletion(subscription::dispose);
+        // 长时间没有 token 时发心跳，避免 Nginx/浏览器判定连接空闲。
+        ScheduledFuture<?> heartbeat = HEARTBEAT.scheduleAtFixedRate(() -> send(emitter, closed, "ping",
+                        Map.of("ts", System.currentTimeMillis())),
+                15, 15, TimeUnit.SECONDS);
+        Runnable stopHeartbeat = () -> heartbeat.cancel(false);
+        emitter.onCompletion(() -> {
+            stopHeartbeat.run();
+            subscription.dispose();
+        });
         emitter.onTimeout(() -> {
+            stopHeartbeat.run();
             subscription.dispose();
             if (closed.compareAndSet(false, true)) {
                 emitter.complete();
             }
         });
-        emitter.onError(error -> subscription.dispose());
+        emitter.onError(error -> {
+            stopHeartbeat.run();
+            subscription.dispose();
+        });
         return emitter;
+    }
+
+    @PostMapping("/chat/cancel")
+    public ApiResponse<Map<String, Boolean>> cancelChat(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @RequestParam("sessionId") String sessionId) {
+        boolean cancelled = aiChatService.cancel(requireId(principal), sessionId);
+        return ApiResponse.ok(Map.of("cancelled", cancelled));
     }
 
     private void send(SseEmitter emitter, AtomicBoolean closed, String event, Object data) {
@@ -182,6 +220,26 @@ public class AiController {
             @PathVariable("id") String conversationId) {
         aiConversationService.delete(requireId(principal), conversationId);
         return ApiResponse.ok();
+    }
+
+    /**
+     * 重新生成最后一条回答（非流式）；会删除旧回答后重新调用模型。
+     */
+    @PostMapping("/conversations/{id}/regenerate")
+    public ApiResponse<AiChatResponse> regenerate(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId) {
+        return ApiResponse.ok(aiChatService.regenerate(requireId(principal), conversationId));
+    }
+
+    @PostMapping("/conversations/{id}/messages/{messageId}/feedback")
+    public ApiResponse<AiConversationMessageResponse> feedback(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @PathVariable("id") String conversationId,
+            @PathVariable("messageId") Long messageId,
+            @Valid @RequestBody AiFeedbackRequest request) {
+        return ApiResponse.ok(aiConversationService.setFeedback(
+                requireId(principal), conversationId, messageId, request.feedback()));
     }
 
     @GetMapping("/conversations/{id}/messages")
