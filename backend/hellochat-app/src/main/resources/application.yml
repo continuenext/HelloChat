@@ -133,6 +133,14 @@ app:
       hybrid-enabled: ${AI_RAG_HYBRID_ENABLED:true}
       keyword-candidates: ${AI_RAG_KEYWORD_CANDIDATES:20}
       rrf-k: ${AI_RAG_RRF_K:60}
+    reliability:
+      # 同供应商备用模型；留空表示不启用模型级 failover
+      fallback-model: ${AI_FALLBACK_CHAT_MODEL:}
+      # 只对超时/429/5xx 等瞬时错误重试，账户欠费/鉴权失败不重试
+      retry-max-attempts: ${AI_RETRY_MAX_ATTEMPTS:3}
+      retry-base-delay-ms: ${AI_RETRY_BASE_DELAY_MS:500}
+      circuit-failure-threshold: ${AI_CIRCUIT_FAILURE_THRESHOLD:5}
+      circuit-open-seconds: ${AI_CIRCUIT_OPEN_SECONDS:60}
     rerank:
       # DashScope gte-rerank-v2；没有单独配置时复用 Embedding Key
       enabled: ${AI_RERANK_ENABLED:true}

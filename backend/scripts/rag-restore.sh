@@ -77,7 +77,25 @@ if [ -e "$MINIO_VOLUME.pre-restore-$STAMP" ]; then
 fi
 mv "$MINIO_VOLUME" "$MINIO_VOLUME.pre-restore-$STAMP"
 mkdir -p "$MINIO_VOLUME"
-tar -C "$MINIO_VOLUME" -xzf "$DIR/minio-data.tar.gz"
+rollback_minio() {
+  rm -rf "$MINIO_VOLUME"
+  mv "$MINIO_VOLUME.pre-restore-$STAMP" "$MINIO_VOLUME"
+  docker start "$MINIO_CONTAINER" >/dev/null 2>&1 || true
+  echo "MinIO 恢复失败，已回滚到原数据：$MINIO_VOLUME" >&2
+}
+# 兼容旧版本备份：旧归档根目录是 minio-data/，新归档根目录是桶目录本身
+ARCHIVE_FIRST=$(tar -tzf "$DIR/minio-data.tar.gz" | sed -n '1p')
+if printf '%s' "$ARCHIVE_FIRST" | grep -q '^minio-data/'; then
+  tar -C "$MINIO_VOLUME" --strip-components=1 -xzf "$DIR/minio-data.tar.gz" || {
+    rollback_minio
+    exit 1
+  }
+else
+  tar -C "$MINIO_VOLUME" -xzf "$DIR/minio-data.tar.gz" || {
+    rollback_minio
+    exit 1
+  }
+fi
 docker start "$MINIO_CONTAINER" >/dev/null
 
 echo "[4/4] 等待 MinIO 就绪..."

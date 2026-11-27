@@ -191,7 +191,12 @@ public class KbIngestionWorker {
             chunkCounter.increment(chunks.size());
             log.info("kb document indexed: documentId={}, chunks={}", document.getId(), chunks.size());
         } catch (Throwable ex) {
-            String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            String rawError = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            if (rawError.length() > 2000) {
+                rawError = rawError.substring(0, 2000);
+            }
+            boolean permanent = AiProviderErrors.isPermanent(ex);
+            String error = permanent ? AiProviderErrors.userMessage(ex) : rawError;
             if (error.length() > 500) {
                 error = error.substring(0, 500);
             }
@@ -208,7 +213,7 @@ public class KbIngestionWorker {
             document.setErrorMessage(error);
             document.setUpdatedAt(LocalDateTime.now());
             int attempts = (job.getAttempts() == null ? 0 : job.getAttempts()) + 1;
-            if (attempts >= maxAttempts) {
+            if (permanent || attempts >= maxAttempts) {
                 document.setStatus(KbDocument.STATUS_FAILED);
                 finishJob(job, KbIngestJob.STATUS_FAILED, error);
             } else {
@@ -222,8 +227,8 @@ public class KbIngestionWorker {
             documentMapper.updateById(document);
             syncVersion(document, document.getStatus(), error);
             failedCounter.increment();
-            log.warn("kb document indexing failed: documentId={}, error={}",
-                    document.getId(), error);
+            log.warn("kb document indexing failed: documentId={}, permanent={}, error={}",
+                    document.getId(), permanent, rawError);
         } finally {
             heartbeat.cancel(false);
             ingestTimer.record(java.time.Duration.ofNanos(

@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -62,7 +63,12 @@ public class AiChatService {
     private final MeterRegistry meterRegistry;
     private final boolean enabled;
     private final String modelName;
+    private final String fallbackModel;
+    private final int retryMaxAttempts;
+    private final long retryBaseDelayMs;
+    private final AiCircuitBreaker circuitBreaker;
     private final Counter fallbackCounter;
+    private final Counter retryCounter;
     /**
      * 本实例正在生成的流。显式停止优先走这里；多实例部署时需要改成 Redis Pub/Sub。
      */
@@ -80,9 +86,13 @@ public class AiChatService {
                          AiUsageService aiUsageService,
                          ContentModerationService moderationService,
                          RateLimitService rateLimitService,
+                         AiCircuitBreaker circuitBreaker,
                          MeterRegistry meterRegistry,
                          @Value("${app.ai.enabled:true}") boolean enabled,
-                         @Value("${spring.ai.openai.chat.options.model:unknown}") String modelName) {
+                         @Value("${spring.ai.openai.chat.options.model:unknown}") String modelName,
+                         @Value("${app.ai.reliability.fallback-model:}") String fallbackModel,
+                         @Value("${app.ai.reliability.retry-max-attempts:3}") int retryMaxAttempts,
+                         @Value("${app.ai.reliability.retry-base-delay-ms:500}") long retryBaseDelayMs) {
         this.chatClient = chatClient;
         this.ragService = ragService;
         this.knowledgeBaseService = knowledgeBaseService;
@@ -96,9 +106,14 @@ public class AiChatService {
         this.moderationService = moderationService;
         this.rateLimitService = rateLimitService;
         this.meterRegistry = meterRegistry;
+        this.circuitBreaker = circuitBreaker;
         this.enabled = enabled;
         this.modelName = modelName;
+        this.fallbackModel = fallbackModel == null ? "" : fallbackModel.trim();
+        this.retryMaxAttempts = Math.max(1, retryMaxAttempts);
+        this.retryBaseDelayMs = Math.max(0, retryBaseDelayMs);
         this.fallbackCounter = Counter.builder("hellochat.ai.fallback").register(meterRegistry);
+        this.retryCounter = Counter.builder("hellochat.ai.chat.retries").register(meterRegistry);
     }
 
     public AiChatResponse chat(Long userId, AiChatRequest request) {
@@ -120,7 +135,7 @@ public class AiChatService {
         try {
             conversationService.appendUser(userId, session, prepared.userMessage(),
                     request.clientRequestId());
-            ChatResponse response = requestSpec(prepared).call().chatResponse();
+            ChatResponse response = callChatWithResilience(prepared);
             String answer = textOf(response);
             if (answer == null || answer.isBlank()) {
                 throw new IllegalStateException("empty model response");
@@ -178,6 +193,7 @@ public class AiChatService {
         String streamKey = streamKey(userId, conversation.getId());
         activeStreams.put(streamKey, control);
         AtomicReference<Long> messageId = new AtomicReference<>();
+        long streamStart = System.nanoTime();
         Flux<String> tokens = Flux.defer(() -> {
             StringBuilder answer = new StringBuilder();
             AtomicBoolean persisted = new AtomicBoolean(false);
@@ -207,26 +223,42 @@ public class AiChatService {
                             session, ex.getMessage());
                 }
             };
-            return requestSpec(prepared)
-                    .stream()
-                    .chatResponse()
-                    .doOnNext(response -> {
-                        Usage usage = usageOf(response);
-                        if (usage != null) {
-                            usageRef.set(usage);
+            String key = circuitKey(modelName);
+            Flux<String> upstream;
+            if (!circuitBreaker.allow(key)) {
+                failed.set(true);
+                answer.append(FALLBACK_ANSWER);
+                upstream = Flux.just(FALLBACK_ANSWER);
+            } else {
+                upstream = requestSpec(prepared)
+                        .stream()
+                        .chatResponse()
+                        .doOnNext(response -> {
+                            Usage usage = usageOf(response);
+                            if (usage != null) {
+                                usageRef.set(usage);
+                            }
+                        })
+                        .map(this::textOf)
+                        .filter(text -> text != null && !text.isEmpty())
+                        .doOnNext(answer::append)
+                        .onErrorResume(ex -> {
+                            failed.set(true);
+                            circuitBreaker.recordFailure(key);
+                            fallbackCounter.increment();
+                            log.warn("AI stream model failed: model={}, error={}",
+                                    modelName, ex.getMessage());
+                            answer.append(FALLBACK_ANSWER);
+                            return Flux.just(FALLBACK_ANSWER);
+                        });
+            }
+            return upstream
+                    .doOnComplete(() -> {
+                        if (!failed.get()) {
+                            circuitBreaker.recordSuccess(key);
                         }
+                        persist.accept(true);
                     })
-                    .map(this::textOf)
-                    .filter(text -> text != null && !text.isEmpty())
-                    .doOnNext(answer::append)
-                    .onErrorResume(ex -> {
-                        failed.set(true);
-                        fallbackCounter.increment();
-                        log.warn("AI stream model failed: model={}, error={}", modelName, ex.getMessage());
-                        answer.append(FALLBACK_ANSWER);
-                        return Flux.just(FALLBACK_ANSWER);
-                    })
-                    .doOnComplete(() -> persist.accept(true))
                     // 客户端断开或显式停止：把已经生成的部分落库，避免刷新后丢失。
                     .doOnCancel(() -> persist.accept(false))
                     .doFinally(signal -> {
@@ -235,6 +267,14 @@ public class AiChatService {
                         }
                         activeStreams.remove(streamKey, control);
                         conversationLock.unlock(conversation.getId(), lockToken);
+                        String outcome = failed.get() ? "fallback"
+                                : signal == SignalType.CANCEL ? "cancelled" : "ok";
+                        Timer.builder("hellochat.ai.chat.stream")
+                                .tag("model", modelName)
+                                .tag("outcome", outcome)
+                                .register(meterRegistry)
+                                .record(System.nanoTime() - streamStart,
+                                        java.util.concurrent.TimeUnit.NANOSECONDS);
                     });
         });
         Flux<String> cancellable = tokens.takeUntilOther(control.signal.asMono());
@@ -288,7 +328,7 @@ public class AiChatService {
                 conversationService.deleteAssistantMessage(userId, session, lastAssistant.getId());
             }
             try {
-                ChatResponse response = requestSpec(prepared).call().chatResponse();
+                ChatResponse response = callChatWithResilience(prepared);
                 String answer = textOf(response);
                 if (answer == null || answer.isBlank()) {
                     throw new IllegalStateException("empty model response");
@@ -362,7 +402,14 @@ public class AiChatService {
         }
         moderationService.check(request.content());
         rateLimitService.check("rl:ai_knowledge:" + userId, 10, Duration.ofHours(1));
-        ragService.addDocument(request.title().trim(), request.content().trim());
+        try {
+            ragService.addDocument(request.title().trim(), request.content().trim());
+        } catch (BizException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("AI knowledge add failed: {}", ex.getMessage());
+            throw AiProviderErrors.unavailable("知识库写入", ex);
+        }
     }
 
     private Prepared prepare(Long userId, AiChatRequest request) {
@@ -403,6 +450,89 @@ public class AiChatService {
             spec = spec.toolCallbacks(mcpCallbacks);
         }
         return spec;
+    }
+
+    private ChatClient.ChatClientRequestSpec requestSpec(Prepared prepared, String overrideModel) {
+        ChatClient.ChatClientRequestSpec spec = requestSpec(prepared);
+        if (overrideModel != null && !overrideModel.isBlank()) {
+            spec = spec.options(OpenAiChatOptions.builder()
+                    .model(overrideModel)
+                    .temperature(0.6)
+                    .build());
+        }
+        return spec;
+    }
+
+    /**
+     * 主模型 → 重试 → 同供应商备用模型 → 熔断。流式接口在首个 token 之后不重试。
+     */
+    private ChatResponse callChatWithResilience(Prepared prepared) {
+        String primaryKey = circuitKey(modelName);
+        if (!circuitBreaker.allow(primaryKey)) {
+            throw new BizException(ErrorCode.SERVICE_UNAVAILABLE,
+                    "AI 服务暂时不可用，请稍后重试");
+        }
+        try {
+            ChatResponse response = callWithRetry(prepared, null);
+            circuitBreaker.recordSuccess(primaryKey);
+            return response;
+        } catch (Exception primaryError) {
+            circuitBreaker.recordFailure(primaryKey);
+            if (fallbackModel.isBlank() || fallbackModel.equals(modelName)) {
+                throw primaryError;
+            }
+            String fallbackKey = circuitKey(fallbackModel);
+            if (!circuitBreaker.allow(fallbackKey)) {
+                throw primaryError;
+            }
+            log.warn("AI primary model failed, trying fallback: primary={}, fallback={}, error={}",
+                    modelName, fallbackModel, primaryError.getMessage());
+            try {
+                ChatResponse response = callWithRetry(prepared, fallbackModel);
+                circuitBreaker.recordSuccess(fallbackKey);
+                fallbackCounter.increment();
+                return response;
+            } catch (Exception fallbackError) {
+                circuitBreaker.recordFailure(fallbackKey);
+                primaryError.addSuppressed(fallbackError);
+                throw primaryError;
+            }
+        }
+    }
+
+    private ChatResponse callWithRetry(Prepared prepared, String overrideModel) {
+        Exception last = null;
+        for (int attempt = 1; attempt <= retryMaxAttempts; attempt++) {
+            try {
+                return requestSpec(prepared, overrideModel).call().chatResponse();
+            } catch (Exception ex) {
+                last = ex;
+                if (attempt >= retryMaxAttempts || !AiProviderErrors.isTransient(ex)) {
+                    break;
+                }
+                retryCounter.increment();
+                long delay = Math.min(5_000L,
+                        retryBaseDelayMs * (1L << Math.min(attempt - 1, 4)));
+                delay += java.util.concurrent.ThreadLocalRandom.current()
+                        .nextLong(0, Math.max(1, delay / 2 + 1));
+                log.warn("AI chat transient failure, retry {}/{} in {}ms: {}",
+                        attempt, retryMaxAttempts - 1, delay, ex.getMessage());
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new BizException(ErrorCode.INTERNAL_ERROR, "AI 请求被中断");
+                }
+            }
+        }
+        if (last instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        throw new BizException(ErrorCode.INTERNAL_ERROR, "AI 请求失败");
+    }
+
+    private String circuitKey(String model) {
+        return "chat:" + (model == null || model.isBlank() ? "unknown" : model);
     }
 
     private String textOf(ChatResponse response) {

@@ -37,8 +37,9 @@ echo "[1/4] 备份 MySQL 知识库管理表..."
 docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" "$MYSQL_CONTAINER" \
   mysqldump -uroot --single-transaction --no-tablespaces --add-drop-table \
   "$MYSQL_DATABASE" \
-  hc_ai_kb hc_ai_kb_document hc_ai_kb_document_version hc_ai_kb_chunk \
-  hc_ai_kb_job hc_ai_kb_acl hc_ai_usage_daily \
+  hc_ai_kb hc_ai_kb_folder hc_ai_kb_document hc_ai_kb_document_version hc_ai_kb_chunk \
+  hc_ai_kb_job hc_ai_kb_acl hc_ai_chat_scope hc_ai_conversation hc_ai_message \
+  hc_ai_usage_daily \
   > "$DEST/mysql-kb.sql"
 
 echo "[2/4] 备份 pgvector..."
@@ -53,7 +54,8 @@ if docker exec "$MINIO_CONTAINER" sh -c 'command -v tar >/dev/null 2>&1'; then
 else
   mkdir -p "$DEST/minio-data"
   docker cp "$MINIO_CONTAINER:/data/." "$DEST/minio-data/"
-  tar -C "$DEST" -czf "$DEST/minio-data.tar.gz" minio-data
+  # 统一归档根目录：解压后直接得到桶目录，不额外套一层 minio-data/
+  tar -C "$DEST/minio-data" -czf "$DEST/minio-data.tar.gz" .
   rm -rf "$DEST/minio-data"
 fi
 

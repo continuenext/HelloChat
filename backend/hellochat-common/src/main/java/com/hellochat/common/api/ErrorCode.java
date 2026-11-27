@@ -18,6 +18,7 @@ public enum ErrorCode {
     CONFLICT(40900, "资源冲突", HttpStatus.CONFLICT),
     TOO_MANY_REQUESTS(42900, "请求过于频繁", HttpStatus.TOO_MANY_REQUESTS),
     INTERNAL_ERROR(50000, "服务器内部错误", HttpStatus.INTERNAL_SERVER_ERROR),
+    SERVICE_UNAVAILABLE(50300, "服务暂时不可用", HttpStatus.SERVICE_UNAVAILABLE),
 
     INVALID_CREDENTIALS(10001, "账号或密码错误", HttpStatus.UNAUTHORIZED),
     INVALID_REFRESH_TOKEN(10002, "刷新令牌无效", HttpStatus.UNAUTHORIZED),
