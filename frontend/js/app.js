@@ -4308,11 +4308,34 @@
     return conversation && conversation.title ? conversation.title : 'AI 助手';
   }
 
+  function formatAiMessageTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const now = new Date();
+    const sameDay = date.getFullYear() === now.getFullYear()
+      && date.getMonth() === now.getMonth()
+      && date.getDate() === now.getDate();
+    const time = date.toLocaleTimeString('zh-CN', {
+      hour: '2-digit', minute: '2-digit', hour12: false
+    });
+    if (sameDay) return time;
+    return String(date.getMonth() + 1).padStart(2, '0') + '-' +
+      String(date.getDate()).padStart(2, '0') + ' ' + time;
+  }
+
   function aiMessageRowHtml(message, isLastAssistant) {
     const role = message.role === 'user' ? 'user' : 'assistant';
     const roleLabel = role === 'user' ? '我' : 'AI';
+    const timeValue = role === 'assistant'
+      ? (message.completedAt || message.createdAt)
+      : message.createdAt;
+    const timeText = message.streaming ? '' : formatAiMessageTime(timeValue);
+    const roleHtml = '<div class="ai-role"><span>' + roleLabel + '</span>' +
+      (timeText ? '<span class="ai-msg-time" title="' + esc(String(timeValue || '')) + '">' +
+        esc(timeText) + '</span>' : '') + '</div>';
     if (role === 'assistant' && message.thinking) {
-      return '<div class="ai-msg assistant"><div class="ai-role">AI</div>' +
+      return '<div class="ai-msg assistant">' + roleHtml +
         '<div class="ai-bubble ai-thinking">正在思考' +
         '<span class="typing"><span></span><span></span><span></span></span></div></div>';
     }
@@ -4350,7 +4373,7 @@
       '</div>';
     }
     return '<div class="ai-msg ' + role + '">' +
-      '<div class="ai-role">' + roleLabel + '</div>' +
+      roleHtml +
       '<div class="ai-bubble">' + content + fallback + stopped +
         citationHtml(message.citations) + '</div>' + actions + '</div>';
   }
@@ -4479,6 +4502,7 @@
       modelAvailable: message.modelAvailable !== false,
       createdAt: message.createdAt,
       feedback: message.feedback || null,
+      completedAt: message.role === 'assistant' ? message.createdAt : null,
       stopped: false,
       thinking: false
     };
@@ -4660,6 +4684,7 @@
           scheduleRender();
         } else if (event === 'done') {
           completed = true;
+          assistant.completedAt = new Date().toISOString();
           if (data && data.messageId) {
             assistant.id = String(data.messageId);
           }
@@ -4681,6 +4706,7 @@
       if (aiStreamController === controller) aiStreamController = null;
       assistant.thinking = false;
       assistant.streaming = false;
+      if (!assistant.completedAt) assistant.completedAt = new Date().toISOString();
       const stopped = (controller.stopped || aborted) && !completed;
       if (stopped) {
         assistant.stopped = Boolean(assistant.content);
@@ -4750,6 +4776,7 @@
       lastAssistant.citations = result.citations || [];
       lastAssistant.modelAvailable = result.modelAvailable !== false;
       lastAssistant.feedback = null;
+      lastAssistant.completedAt = new Date().toISOString();
       lastAssistant.stopped = false;
       toast('已重新生成');
     } catch (e) {

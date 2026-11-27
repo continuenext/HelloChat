@@ -78,6 +78,8 @@ public class RagService {
             "请问", "告诉", "介绍", "我们", "你们", "他们", "以及", "还有", "一个",
             "的", "了", "吗", "呢", "啊", "是", "在", "有", "和", "与", "及", "我",
             "你", "他", "她", "它", "the", "and", "for", "with", "what", "how");
+    // 由这些功能字组成的 bigram（也会/会吗/为什…）不应当作检索证据
+    private static final String STOP_CHARS = "的了呢吗啊是吧在有为什什么这那些个可以要能会就都而及与我你他她它们";
 
     private final boolean enabled;
     private final String apiKey;
@@ -381,10 +383,22 @@ public class RagService {
 
     private List<AiCitation> keywordSearch(String query, List<Long> kbIds,
                                            List<Long> scopedDocumentIds, int limit) {
+        // MySQL ngram 会把“的/也/会/吗”等单字也当成命中，必须在 Java 侧再做一次
+        // 有意义的词面重叠过滤，否则重排不可用时会引用完全无关的文档。
+        Set<String> terms = queryTerms(query);
+        if (terms.isEmpty()) {
+            return List.of();
+        }
         List<KbChunk> chunks = scopedDocumentIds != null
                 ? chunkMapper.keywordSearchByDocuments(scopedDocumentIds, query, limit)
                 : chunkMapper.keywordSearch(kbIds, query, limit);
         if (chunks == null || chunks.isEmpty()) {
+            return List.of();
+        }
+        chunks = chunks.stream()
+                .filter(chunk -> hasTermOverlap(terms, chunk.getContent()))
+                .toList();
+        if (chunks.isEmpty()) {
             return List.of();
         }
         keywordCounter.increment(chunks.size());
@@ -407,6 +421,28 @@ public class RagService {
                     chunk.getEmbeddingId()));
         }
         return citations;
+    }
+
+    static boolean allStopChars(String term) {
+        for (int i = 0; i < term.length(); i++) {
+            if (STOP_CHARS.indexOf(term.charAt(i)) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean hasTermOverlap(Set<String> terms, String content) {
+        if (content == null || content.isBlank()) {
+            return false;
+        }
+        String lower = content.toLowerCase();
+        for (String term : terms) {
+            if (lower.contains(term)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -498,7 +534,7 @@ public class RagService {
         return Math.min(0.02, matches * 0.004);
     }
 
-    private Set<String> queryTerms(String query) {
+    static Set<String> queryTerms(String query) {
         Set<String> terms = new HashSet<>();
         Matcher matcher = Pattern.compile("[a-z0-9]{2,}|[\\u4e00-\\u9fff]{2,}",
                 Pattern.CASE_INSENSITIVE).matcher(query == null ? "" : query.toLowerCase());
@@ -515,7 +551,7 @@ public class RagService {
             }
             for (int i = 0; i < part.length() - 1 && terms.size() < 40; i++) {
                 String bigram = part.substring(i, i + 2);
-                if (!STOP_TERMS.contains(bigram)) {
+                if (!STOP_TERMS.contains(bigram) && !allStopChars(bigram)) {
                     terms.add(bigram);
                 }
             }
