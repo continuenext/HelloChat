@@ -18,6 +18,7 @@ import { createNotificationFeature } from './features/notifications.js';
 import { createGroupsFeature } from './features/groups.js';
 import { createContactsFeature } from './features/contacts.js';
 import { createSessionFeature } from './features/session.js';
+import { createSettingsFeature } from './features/settings.js';
 import { avatarHtml } from './core/avatar.js';
 import { downloadImage, openImagePreview } from './core/media.js';
 import { createCallFeature } from './features/call.js';
@@ -156,14 +157,6 @@ import {
   }
 
   /* ---------------- 数据映射 ---------------- */
-  function buildAiChat() {
-    return {
-      id: 'c_ai', type: 'ai', name: 'HelloChat AI', emoji: '🤖',
-      color: grad('#0ea5e9', '#6366f1'), online: true, unread: 0,
-      lastTime: '在线', messages: local.aiMessages, server: false
-    };
-  }
-
   function parseMessageExtra(value) {
     if (!value) return {};
     try {
@@ -1260,7 +1253,7 @@ import {
       main.innerHTML = momentsFeature.viewHtml();
       momentsFeature.restoreDraft();
     } else if (view === 'settings') {
-      main.innerHTML = settingsViewHtml();
+      main.innerHTML = settingsFeature.viewHtml();
     } else if (view === 'knowledge') {
       main.innerHTML = knowledgeFeature.viewHtml();
     } else if (view === 'ai') {
@@ -1538,107 +1531,6 @@ import {
     if (presence === 'ONLINE') return '在线';
     if (presence === 'BUSY') return '忙碌';
     return '离线';
-  }
-
-  function settingsViewHtml() {
-    const blackRows = state.blacklistUsers.map((entry) =>
-      '<div class="blacklist-row"><div class="blacklist-left">' + avatarHtml(entry, 'sm') +
-        '<span>' + esc(entry.name) + (entry.username ? ' (@' + esc(entry.username) + ')' : '') + '</span></div>' +
-        '<button class="btn-soft" data-action="unblock-friend" data-friend="' + entry.id + '">解除</button></div>'
-    ).join('');
-    const canManageKb = state.me.role === 'ADMIN'
-      || (state.contacts.groups || []).some((group) =>
-        group.myRole === 'OWNER' || group.myRole === 'ADMIN');
-
-    return '<div class="settings-view">' +
-      '<header class="chat-head"><div class="chat-head-left">' +
-        '<button class="icon-btn mobile-back" data-action="mobile-back" aria-label="返回">‹</button>' +
-        '<div class="who"><div class="who-text"><div class="who-name">设置</div>' +
-        '<div class="who-sub">账号、外观与连接状态</div></div></div></div></header>' +
-      '<div class="settings-scroll"><div class="settings-inner">' +
-        '<div class="profile-card">' + avatarHtml(state.me, 'lg') +
-          '<div class="profile-info"><div class="profile-name">' + esc(state.me.name) + '</div>' +
-            '<div class="profile-id">HelloChat ID: ' + esc(state.me.id) + ' · @' + esc(state.me.username) + '</div>' +
-            '<div class="profile-sig">' + esc(state.me.signature || '这个人很懒，什么都没写') + '</div></div>' +
-          '<div class="profile-actions">' +
-            '<button class="btn-soft" data-action="edit-profile">编辑昵称</button>' +
-            '<button class="btn-soft" data-action="edit-avatar">更换头像</button>' +
-          '</div></div>' +
-
-        '<div class="setting-card"><h4>在线状态</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">当前状态</div>' +
-            '<div class="setting-sub">' + (state.me.presenceMode === 'BUSY' ? '忙碌：好友会看到忙碌标识' : '在线：正常接收消息和提醒') + '</div></div>' +
-            '<button class="btn-soft" data-action="toggle-presence-mode">' +
-              (state.me.presenceMode === 'BUSY' ? '切换为在线' : '切换为忙碌') + '</button></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>登录设备</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">设备与登录会话</div>' +
-            '<div class="setting-sub">查看当前账号登录的设备，可让其他设备下线</div></div>' +
-            '<button class="btn-soft" data-action="open-sessions">管理</button></div>' +
-        '</div>' +
-
-        (state.me.role === 'ADMIN'
-          ? '<div class="setting-card"><h4>内容审核</h4>' +
-            '<div class="setting-row"><div><div class="setting-label">朋友圈举报</div>' +
-              '<div class="setting-sub">处理用户举报，可忽略或删除违规动态</div></div>' +
-              '<button class="btn-soft" data-action="open-moment-reports">审核</button></div></div>'
-          : '') +
-
-        (canManageKb
-          ? '<div class="setting-card"><h4>知识库管理</h4>' +
-            '<div class="setting-row"><div><div class="setting-label">公共知识库 / 群知识库</div>' +
-              '<div class="setting-sub">管理全局库、群库、文件夹和成员权限；个人资料请在 AI 对话的知识库入口管理</div></div>' +
-              '<button class="btn-soft" data-action="open-kb-manager">管理</button></div></div>'
-          : '') +
-
-        '<div class="setting-card"><h4>消息</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">消息收藏</div>' +
-            '<div class="setting-sub">查看收藏的文字、图片和文件消息</div></div>' +
-            '<button class="btn-soft" data-action="open-favorites">查看</button></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>钱包</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">零钱余额</div>' +
-            '<div class="setting-sub">演示钱包，用于红包收发测试</div></div>' +
-            '<div id="walletBalance">' + esc(walletText()) + '</div></div>' +
-          '<div class="setting-row"><div><div class="setting-label">演示充值</div>' +
-            '<div class="setting-sub">生产环境应关闭，并接入真实支付</div></div>' +
-            '<button class="btn-soft" data-action="recharge-wallet">充值</button></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>连接</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">实时连接</div>' +
-            '<div class="setting-sub">' + esc(connectionLabel()) + '</div></div>' +
-            '<button class="btn-soft" data-action="reconnect">重新连接</button></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>外观</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">深色模式</div><div class="setting-sub">跟随你的喜好切换界面主题</div></div>' +
-            '<button class="btn-soft" data-action="theme">' + (state.theme === 'dark' ? '切换为浅色' : '切换为深色') + '</button></div>' +
-          '<div class="setting-row"><div><div class="setting-label">消息通知</div><div class="setting-sub">新消息提醒（演示开关）</div></div>' +
-            '<div class="switch ' + (state.settings.notifications ? 'on' : '') + '" data-action="toggle-notify"></div></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>隐私</h4>' +
-          (blackRows || '<div class="setting-row"><div><div class="setting-label">黑名单</div><div class="setting-sub">暂无被拉黑的用户</div></div></div>') +
-        '</div>' +
-
-        '<div class="setting-card"><h4>数据</h4>' +
-          '<div class="setting-row"><div><div class="setting-label">重置本地演示数据</div><div class="setting-sub">重置 AI 对话与头像，不影响账号、聊天和朋友圈</div></div>' +
-            '<button class="btn-soft danger" data-action="reset-demo">重置</button></div>' +
-        '</div>' +
-
-        '<div class="setting-card"><h4>关于</h4>' +
-          '<div class="setting-row"><div class="about-line">HelloChat M3.5 客户端<br>' +
-            'Spring Boot 3 · MyBatis-Plus · MySQL · Redis · Netty WebSocket · Outbox<br>' +
-            '当前：好友 / 单聊 / 群聊 / 朋友圈 / 红包 / 钱包 / 实时消息 / 离线同步 / 通知中心；音视频 M4，AI M5。' +
-          '</div></div>' +
-        '</div>' +
-
-        '<button class="btn-danger-ghost" data-action="logout">退出登录</button>' +
-        '<p style="text-align:center;font-size:10.5px;color:var(--muted);margin-top:14px">HelloChat · A learning-first IM project</p>' +
-      '</div></div></div>';
   }
 
   /* ---------------- 渲染：右侧详情 ---------------- */
@@ -2399,11 +2291,6 @@ import {
     input.value = '';
     input.style.height = '26px';
 
-    if (chat.type === 'ai') {
-      sendAiMessage(chat, text);
-      return;
-    }
-
     const clientMsgId = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const quoteTarget = chat.quoteTarget || null;
     const pendingMentions = (chat.pendingMentions || [])
@@ -2470,138 +2357,6 @@ import {
       showToast(e.message || '发送失败');
       if (isActiveChat(chat.id)) refreshMessages();
     }
-  }
-
-  async function sendAiMessage(chat, text) {
-    local.aiMessages.push({ id: uid('ai'), self: true, type: 'text', text, time: timeNow() });
-    const assistant = {
-      id: uid('ai'), self: false, type: 'text', text: '', time: timeNow(),
-      thinking: true, streaming: true, citations: []
-    };
-    local.aiMessages.push(assistant);
-    saveLocal();
-    refreshMessages();
-    renderListContent();
-
-    let timer = null;
-    let received = false;
-    let streamError = '';
-    const scheduleRender = () => {
-      if (timer || !isActiveChat(chat.id)) return;
-      timer = setTimeout(() => {
-        timer = null;
-        refreshMessages();
-      }, 60);
-    };
-    const finish = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      assistant.streaming = false;
-      assistant.thinking = false;
-      saveLocal();
-      if (isActiveChat(chat.id)) {
-        refreshMessages();
-        renderListContent();
-      } else {
-        chat.unread = (chat.unread || 0) + 1;
-        renderListContent();
-      }
-    };
-
-    try {
-      await window.HCApi.streamRequest('/ai/chat/stream', {
-        sessionId: 'default', message: text
-      }, (event, data) => {
-        if (event === 'meta') {
-          assistant.citations = (data && data.citations) || [];
-        } else if (event === 'delta') {
-          received = true;
-          assistant.thinking = false;
-          assistant.text += (data && data.content) || '';
-          scheduleRender();
-        } else if (event === 'done') {
-          assistant.streaming = false;
-        } else if (event === 'error') {
-          streamError = (data && data.message) || 'AI 生成失败';
-        }
-      });
-      if (streamError) throw new Error(streamError);
-      if (!received && !assistant.text) {
-        throw new Error('流式响应为空');
-      }
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      finish();
-    } catch (e) {
-      if (window.HCApi.isAuthError(e)) {
-        handleLoadError(e);
-        return;
-      }
-      if (!received) {
-        // 浏览器/代理不支持 SSE 时回退到同步接口
-        try {
-          const response = await window.HCApi.request('/ai/chat', {
-            method: 'POST',
-            body: { sessionId: 'default', message: text }
-          });
-          assistant.text = response.answer || 'AI 没有返回内容';
-          assistant.citations = response.citations || [];
-          finish();
-          return;
-        } catch (fallbackError) {
-          e = fallbackError;
-        }
-      }
-      assistant.text = assistant.text || ('AI 请求失败：' + (e.message || '请稍后重试'));
-      assistant.streaming = false;
-      finish();
-    }
-  }
-
-  function showTyping(chat) {
-    const box = $('#messages');
-    if (!box || $('#typingRow')) return;
-    const row = document.createElement('div');
-    row.className = 'msg-row';
-    row.id = 'typingRow';
-    row.innerHTML = avatarHtml(chat) + '<div class="typing"><span></span><span></span><span></span></div>';
-    box.appendChild(row);
-    box.scrollTop = box.scrollHeight;
-  }
-
-  function removeTyping() {
-    const row = $('#typingRow');
-    if (row) row.remove();
-  }
-
-  function aiAnswer(question) {
-    const q = question || '';
-    if (/红包|lua|超发|并发/.test(q)) {
-      return '红包防超发可以分四层：\n1. 发红包时用 Redis Lua 原子扣减库存；\n2. 领取时 Lua 校验「已领过 + 库存 > 0」并原子扣减；\n3. 通过 Kafka 异步落库，消费端按红包 ID + 用户 ID 幂等；\n4. 定时对账任务校验 Redis 与 DB 的金额/个数。\n这样既能抗高并发，又能保证最终一致。';
-    }
-    if (/mcp|工具|tool/i.test(q)) {
-      return '当前演示环境模拟接入了 3 个 MCP Server：\n• web-search —— 联网搜索\n• knowledge-base —— 企业知识库检索\n• calendar —— 日程与提醒\n正式版会把 MCP 调用链做成可观测的 Agent 工具调用面板。';
-    }
-    if (/知识库|rag|检索|文档/i.test(q)) {
-      return '知识库检索采用 RAG 流程：文档解析 → 切片 → 向量化 → 混合检索（BM25 + 向量）→ Rerank。\n演示中我检索到《HelloChat 架构手册 v2》的 3 个片段，其中最相关的是「消息可靠性与多级 ACK」。';
-    }
-    if (/skill|技能/i.test(q)) {
-      return '目前已加载 skills：\n• 消息总结 —— 长会话一键摘要\n• 代码评审 —— 对发送的代码片段做 review\n• 会议纪要 —— 从群聊记录生成待办\n你可以在聊天里直接说「总结一下最近的群聊」。';
-    }
-    if (/冷热|离线|消息存储/i.test(q)) {
-      return '冷热数据分离的思路：\n• 近 7 天消息写入 Redis（List/ZSet），保证低延迟读取；\n• 同时异步写入 MySQL 做全量持久化；\n• 更早的历史消息只查 MySQL，按会话 + 序号分页；\n• 离线消息按用户维度维护增量序列，登录后补偿拉取。';
-    }
-    if (/语音|视频|通话|webrtc/i.test(q)) {
-      return '语音/视频通话规划基于 WebRTC：信令走 WebSocket，媒体层规划 SFU。原型阶段先做了呼叫界面，后续会接入真实媒体流。';
-    }
-    if (/你好|hi|hello/i.test(q)) {
-      return '你好呀 👋 我是 HelloChat AI。你可以问我技术方案、让我检索知识库，或者体验一下 MCP 工具调用。';
-    }
-    return '我理解你的问题了。我可以围绕 IM 架构、消息可靠性、红包并发、Agent（MCP / 知识库 / skills）展开回答。\n你也可以试试：「消息的冷热数据怎么分离？」';
   }
 
   function pickChatAttachment(kind) {
@@ -3505,13 +3260,13 @@ import {
         knowledgeFeature.openUsage();
         break;
       case 'edit-profile':
-        editProfile();
+        settingsFeature.editProfile();
         break;
       case 'edit-avatar':
-        editAvatar();
+        settingsFeature.editAvatar();
         break;
       case 'reset-demo':
-        resetDemo();
+        settingsFeature.resetDemo();
         break;
       case 'logout':
         logout();
@@ -3540,52 +3295,6 @@ import {
 
   function WsClientExists() {
     return Boolean(wsClient);
-  }
-
-  async function editProfile() {
-    const name = prompt('输入新的昵称', state.me.name);
-    if (name === null) return;
-    const nickname = name.trim();
-    if (!nickname) {
-      showToast('昵称不能为空');
-      return;
-    }
-    try {
-      const me = await window.HCApi.request('/users/me', {
-        method: 'PATCH', body: { nickname }
-      });
-      server.me = me;
-      applyMe(me);
-      render();
-      showToast('昵称已更新');
-    } catch (e) {
-      handleLoadError(e);
-    }
-  }
-
-  function editAvatar() {
-    const emoji = prompt('输入一个 emoji 作为头像', state.me.emoji);
-    if (!emoji || !emoji.trim()) return;
-    local.meEmoji = emoji.trim().slice(0, 4);
-    saveLocal();
-    state.me.emoji = local.meEmoji;
-    render();
-    showToast('头像已更新（本地）');
-  }
-
-  async function resetDemo() {
-    if (!confirm('确定重置本地演示数据吗？AI 对话与头像会恢复默认，不影响账号、聊天和朋友圈。')) return;
-    local.aiMessages = defaultAiMessages();
-    const aiChat = state.chats.find((item) => item.type === 'ai');
-    if (aiChat) aiChat.messages = local.aiMessages;
-    local.meEmoji = '🐳';
-    local.notifications = true;
-    saveLocal();
-    state.me.emoji = local.meEmoji;
-    state.settings.notifications = true;
-    await refreshConversations().catch(() => {});
-    render();
-    showToast('本地演示数据已重置');
   }
 
   function setLoginMode(mode) {
@@ -3813,6 +3522,19 @@ import {
     isLoggedIn: () => state.loggedIn,
     getWsClient: () => wsClient,
     closeSession
+  });
+
+  const settingsFeature = createSettingsFeature({
+    state,
+    local,
+    saveLocal,
+    server,
+    applyMe,
+    render,
+    refreshConversations,
+    handleLoadError,
+    walletText,
+    connectionLabel
   });
 
   /* ---------------- 初始化 ---------------- */
