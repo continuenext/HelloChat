@@ -31,6 +31,11 @@ export interface SearchUser {
   signature?: string
 }
 
+export interface FriendTag {
+  id: string
+  name: string
+}
+
 export interface BlacklistUser {
   userId: string
   username: string

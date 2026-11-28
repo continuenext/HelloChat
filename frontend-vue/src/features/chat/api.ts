@@ -12,16 +12,17 @@ export function history(conversationId: string, beforeSeq?: number, limit = 30) 
 }
 
 export function sendMessage(conversationId: string, clientMsgId: string,
-                            contentType: string, content: string, quoteMessageId?: string) {
+                            contentType: string, content: string, quoteMessageId?: string,
+                            mentions: string[] = []) {
   return request<ChatMessage>(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: 'POST',
-    body: { clientMsgId, contentType, content, quoteMessageId: quoteMessageId || null }
+    body: { clientMsgId, contentType, content, quoteMessageId: quoteMessageId || null, mentions }
   })
 }
 
 export function sendText(conversationId: string, content: string, clientMsgId: string,
-                         quoteMessageId?: string) {
-  return sendMessage(conversationId, clientMsgId, 'TEXT', content, quoteMessageId)
+                         quoteMessageId?: string, mentions: string[] = []) {
+  return sendMessage(conversationId, clientMsgId, 'TEXT', content, quoteMessageId, mentions)
 }
 
 export function recallMessage(conversationId: string, messageId: string) {

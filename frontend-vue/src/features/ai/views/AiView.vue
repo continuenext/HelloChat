@@ -5,6 +5,7 @@ import AiMessageItem from '@/features/ai/components/AiMessageItem.vue'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { AiMessage } from '@/features/ai/types'
 import ScopePicker from '@/features/ai/ScopePicker.vue'
+import AiSettings from '@/features/ai/AiSettings.vue'
 
 const ai = useAiStore()
 const draft = ref('')
@@ -12,6 +13,7 @@ const search = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
 const scopeOpen = ref(false)
 const scopePickerOpen = ref(false)
+const settingsOpen = ref(false)
 const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
@@ -137,7 +139,7 @@ onMounted(async () => {
             <button class="btn-soft" @click="scopeOpen = false; scopePickerOpen = true">修改范围</button>
           </div>
         </div>
-        <span class="ai-model-tag">Vue 重构版</span>
+        <button class="btn-soft sm" @click="settingsOpen = true">设置</button>
       </header>
 
       <div ref="messagesBox" class="ai-messages">
@@ -178,6 +180,7 @@ onMounted(async () => {
         <div class="ai-composer-hint">AI 回答仅供参考 · 可在上方范围按钮中调整知识库</div>
       </div>
     </main>
+    <AiSettings v-if="settingsOpen" @close="settingsOpen = false" />
     <ScopePicker v-if="scopePickerOpen && ai.activeId" :session-id="ai.activeId" :current="ai.scope"
                  @close="scopePickerOpen = false"
                  @saved="ai.loadScope()" />

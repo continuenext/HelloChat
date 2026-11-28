@@ -3,12 +3,16 @@ import { computed, onMounted, ref } from 'vue'
 import { useContactsStore } from '@/features/contacts/stores/contacts'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { Friend, FriendRequest } from '@/features/contacts/types'
+import TagManager from '@/features/contacts/TagManager.vue'
+import FriendTagsModal from '@/features/contacts/FriendTagsModal.vue'
 
 const contacts = useContactsStore()
 const tab = ref<'friends' | 'requests' | 'blacklist'>('friends')
 const keyword = ref('')
 const searchOpen = ref(false)
 const sentTo = ref<Set<string>>(new Set())
+const tagManagerOpen = ref(false)
+const tagFriend = ref<Friend | null>(null)
 
 const friendList = computed(() => {
   const value = keyword.value.trim().toLowerCase()
@@ -112,9 +116,12 @@ onMounted(() => contacts.load())
         <h1>通讯录</h1>
         <p>{{ contacts.friends.length }} 位联系人 · {{ contacts.requests.length }} 个新申请</p>
       </div>
-      <div class="search-box">
-        <AppIcon name="search" />
-        <input v-model="keyword" placeholder="搜索好友或用户" @keyup.enter="search" @input="search">
+      <div class="header-tools">
+        <button class="btn-soft sm" @click="tagManagerOpen = true">标签管理</button>
+        <div class="search-box">
+          <AppIcon name="search" />
+          <input v-model="keyword" placeholder="搜索好友或用户" @keyup.enter="search" @input="search">
+        </div>
       </div>
     </header>
 
@@ -155,6 +162,9 @@ onMounted(() => contacts.load())
               <small v-if="friend.starred" class="star">★</small>
             </span>
             <span class="contact-sub">{{ friend.signature || '@' + friend.username }}</span>
+            <span v-if="friend.tags?.length" class="friend-tags">
+              <span v-for="tag in friend.tags" :key="tag.id">{{ tag.name }}</span>
+            </span>
           </span>
           <span class="contact-presence" :class="{ online: friend.presence === 'ONLINE' }">
             {{ friend.presence === 'ONLINE' ? '在线' : '离线' }}
@@ -162,6 +172,7 @@ onMounted(() => contacts.load())
           <span class="contact-actions">
             <button @click="star(friend)">{{ friend.starred ? '取消星标' : '星标' }}</button>
             <button @click="remark(friend)">备注</button>
+            <button @click="tagFriend = friend">标签</button>
             <button @click="block(friend)">拉黑</button>
             <button class="danger" @click="remove(friend)">删除</button>
           </span>
@@ -194,6 +205,8 @@ onMounted(() => contacts.load())
         <div v-if="!contacts.blacklist.length" class="vue-empty">黑名单为空</div>
       </template>
     </div>
+    <TagManager v-if="tagManagerOpen" @close="tagManagerOpen = false" />
+    <FriendTagsModal v-if="tagFriend" :friend="tagFriend" @close="tagFriend = null" />
   </section>
 </template>
 
@@ -210,6 +223,9 @@ onMounted(() => contacts.load())
 .star { color: var(--warning); font-size: 11px; }
 .contact-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .contact-presence { font-size: 11px; color: var(--muted); }
+.header-tools { display: flex; align-items: center; gap: 8px; }
+.friend-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.friend-tags span { font-size: 9px; color: var(--primary); background: rgba(79,124,255,.1); padding: 1px 5px; border-radius: 999px; }
 .contact-presence.online { color: var(--green); }
 .contact-actions { display: none; gap: 4px; flex: none; }
 .contact-row:hover .contact-actions { display: flex; }

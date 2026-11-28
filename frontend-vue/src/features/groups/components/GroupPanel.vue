@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useGroupStore } from '@/features/groups/stores/group'
 import { searchFriends } from '@/features/groups/api'
 import { useAuthStore } from '@/features/auth/stores/auth'
+import { request } from '@/shared/api/http'
 
 interface Friend {
   userId: string
@@ -21,6 +22,9 @@ const addingOpen = ref(false)
 const friends = ref<Friend[]>([])
 const selected = ref<Set<string>>(new Set())
 const joinRequests = ref<Array<{ id: string; nickname?: string; username: string; message?: string }>>([])
+const maxMembers = ref(100)
+const avatarInput = ref<HTMLInputElement | null>(null)
+const uploadingAvatar = ref(false)
 
 const isManager = computed(() => ['OWNER', 'ADMIN'].includes(group.detail?.myRole || ''))
 const isOwner = computed(() => group.detail?.myRole === 'OWNER')
@@ -40,6 +44,7 @@ async function load() {
   await group.load(props.conversationId)
   name.value = group.detail?.name || ''
   notice.value = group.detail?.notice || ''
+  maxMembers.value = group.detail?.maxMembers || 100
 }
 
 async function loadRequests() {
@@ -128,9 +133,37 @@ async function toggleMuteAll() {
   }
 }
 
+async function chooseAvatar(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  uploadingAvatar.value = true
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('purpose', 'AVATAR')
+    const uploaded = await request<{ url: string }>('/files/upload', { method: 'POST', body: form })
+    await group.update({ avatarUrl: uploaded.url })
+    emit('changed')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '群头像上传失败')
+  } finally {
+    uploadingAvatar.value = false
+  }
+}
+
+function avatarSrc(url?: string) {
+  return url ? new URL(url, window.location.origin).href : ''
+}
+
 async function save() {
   try {
-    await group.update({ name: name.value.trim(), notice: notice.value.trim() })
+    const body: { name: string; notice: string; maxMembers?: number } = {
+      name: name.value.trim(), notice: notice.value.trim()
+    }
+    if (isOwner.value && maxMembers.value >= 2) body.maxMembers = maxMembers.value
+    await group.update(body)
     emit('changed')
     window.alert('群资料已更新')
   } catch (e) {
@@ -201,9 +234,17 @@ onMounted(async () => { await load(); await loadRequests() })
   <div class="gp-overlay" @click.self="emit('close')">
     <aside class="gp-panel">
       <header>
-        <div>
-          <h3>{{ group.detail?.name || '群聊资料' }}</h3>
-          <p>{{ group.detail?.memberCount || 0 }} 人 · {{ group.detail?.myRole || '' }}</p>
+        <div class="gp-title">
+          <button v-if="group.detail?.avatarUrl" class="gp-avatar-img" title="更换群头像" @click="avatarInput?.click()">
+            <img :src="avatarSrc(group.detail.avatarUrl)" alt="">
+          </button>
+          <span v-else class="gp-avatar">{{ (group.detail?.name || '群').slice(0, 1) }}</span>
+          <div>
+            <h3>{{ group.detail?.name || '群聊资料' }}</h3>
+            <p>{{ group.detail?.memberCount || 0 }} 人 · {{ group.detail?.myRole || '' }}</p>
+          </div>
+          <input ref="avatarInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp"
+                 @change="chooseAvatar">
         </div>
         <button class="gp-close" @click="emit('close')">×</button>
       </header>
@@ -212,6 +253,7 @@ onMounted(async () => { await load(); await loadRequests() })
       <div v-else-if="group.detail" class="gp-body">
         <label>群名称<input v-model="name" maxlength="64" :disabled="!isManager"></label>
         <label>群公告<textarea v-model="notice" maxlength="512" rows="3" :disabled="!isManager" /></label>
+        <label v-if="isOwner">成员上限<input v-model.number="maxMembers" type="number" min="2" max="500"></label>
         <div class="gp-head-actions">
           <button v-if="isManager" class="btn-soft" @click="save">保存群资料</button>
           <button v-if="isManager" class="btn-soft" @click="invite">邀请链接</button>
@@ -298,6 +340,9 @@ onMounted(async () => { await load(); await loadRequests() })
 .gp-overlay { position: fixed; inset: 0; z-index: 110; background: rgba(8,12,20,.4); display: flex; justify-content: flex-end; }
 .gp-panel { width: min(420px, 94vw); height: 100%; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 18px; box-shadow: var(--shadow-lg); }
 .gp-panel header { display: flex; justify-content: space-between; gap: 10px; }
+.gp-title { display: flex; align-items: center; gap: 10px; }
+.gp-avatar-img { width: 42px; height: 42px; border-radius: 13px; overflow: hidden; border: 0; padding: 0; cursor: pointer; flex: none; }
+.gp-avatar-img img { width: 100%; height: 100%; object-fit: cover; }
 .gp-panel h3 { margin: 0; }
 .gp-panel header p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .gp-close { border: 0; background: transparent; color: var(--muted); font-size: 22px; cursor: pointer; }

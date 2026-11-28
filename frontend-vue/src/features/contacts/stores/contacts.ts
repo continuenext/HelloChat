@@ -1,13 +1,14 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import * as contactApi from '@/features/contacts/api'
-import type { BlacklistUser, Friend, FriendRequest, SearchUser } from '@/features/contacts/types'
+import type { BlacklistUser, Friend, FriendRequest, FriendTag, SearchUser } from '@/features/contacts/types'
 
 export const useContactsStore = defineStore('contacts', () => {
   const friends = ref<Friend[]>([])
   const requests = ref<FriendRequest[]>([])
   const blacklist = ref<BlacklistUser[]>([])
   const searchResults = ref<SearchUser[]>([])
+  const tags = ref<FriendTag[]>([])
   const loading = ref(false)
   const searching = ref(false)
   const error = ref('')
@@ -24,10 +25,11 @@ export const useContactsStore = defineStore('contacts', () => {
     loading.value = true
     error.value = ''
     try {
-      const [friendList, requestList, blocked] = await Promise.all([
+      const [friendList, requestList, blocked, tagList] = await Promise.all([
         contactApi.friends(),
         contactApi.incomingRequests(),
-        contactApi.blacklist()
+        contactApi.blacklist(),
+        contactApi.tags().catch(() => [])
       ])
       friends.value = friendList.map(normalizeFriend)
       requests.value = requestList.map((item) => ({
@@ -36,6 +38,7 @@ export const useContactsStore = defineStore('contacts', () => {
         fromUser: { ...item.fromUser, id: String(item.fromUser.id) }
       }))
       blacklist.value = blocked.map((item) => ({ ...item, userId: String(item.userId) }))
+      tags.value = tagList.map((tag) => ({ ...tag, id: String(tag.id) }))
     } catch (e) {
       error.value = e instanceof Error ? e.message : '加载通讯录失败'
     } finally {
@@ -102,8 +105,27 @@ export const useContactsStore = defineStore('contacts', () => {
     blacklist.value = blacklist.value.filter((item) => item.userId !== user.userId)
   }
 
+  async function createTag(name: string) {
+    const tag = await contactApi.createTag(name)
+    tags.value = tags.value.concat({ ...tag, id: String(tag.id) })
+  }
+
+  async function deleteTag(tag: FriendTag) {
+    await contactApi.deleteTag(tag.id)
+    tags.value = tags.value.filter((item) => item.id !== tag.id)
+    friends.value.forEach((friend) => {
+      friend.tags = (friend.tags || []).filter((item) => item.id !== tag.id)
+    })
+  }
+
+  async function setTags(friend: Friend, tagIds: string[]) {
+    await contactApi.setFriendTags(friend.userId, tagIds)
+    friend.tags = tags.value.filter((tag) => tagIds.includes(tag.id))
+  }
+
   return {
-    friends, requests, blacklist, searchResults, loading, searching, error,
-    load, search, addFriend, accept, reject, setRemark, toggleStar, removeFriend, blockFriend, unblockUser
+    friends, requests, blacklist, searchResults, tags, loading, searching, error,
+    load, search, addFriend, accept, reject, setRemark, toggleStar, removeFriend,
+    blockFriend, unblockUser, createTag, deleteTag, setTags
   }
 })

@@ -1,5 +1,5 @@
 import { request } from '@/shared/api/http'
-import type { BlacklistUser, Friend, FriendRequest, SearchUser } from './types'
+import type { BlacklistUser, Friend, FriendRequest, FriendTag, SearchUser } from './types'
 
 export function friends() {
   return request<Friend[]>('/friends')
@@ -43,4 +43,22 @@ export function block(userId: string) {
 
 export function unblock(userId: string) {
   return request<void>(`/blacklist/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+}
+
+export function tags() {
+  return request<FriendTag[]>('/friend-tags')
+}
+
+export function createTag(name: string) {
+  return request<FriendTag>('/friend-tags', { method: 'POST', body: { name } })
+}
+
+export function deleteTag(id: string) {
+  return request<void>(`/friend-tags/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function setFriendTags(friendUserId: string, tagIds: string[]) {
+  return request<void>(`/friends/${encodeURIComponent(friendUserId)}/tags`, {
+    method: 'PUT', body: { tagIds }
+  })
 }

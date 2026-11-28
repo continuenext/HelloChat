@@ -8,6 +8,8 @@ import type { ChatMessage } from '@/features/chat/types'
 import { claimRedPacket, createRedPacket, redPacketDetail, type RedPacketDetail, type RedPacketMessage } from '@/features/chat/redpacket'
 import GroupCreateModal from '@/features/groups/components/GroupCreateModal.vue'
 import GroupPanel from '@/features/groups/components/GroupPanel.vue'
+import { groupByConversation } from '@/features/groups/api'
+import type { GroupMember } from '@/features/groups/types'
 
 const chat = useChatStore()
 const auth = useAuthStore()
@@ -29,6 +31,9 @@ const quotedMessage = ref<ChatMessage | null>(null)
 const forwardItems = ref<ChatMessage[]>([])
 const selecting = ref(false)
 const selectedIds = ref<Set<string>>(new Set())
+const groupMembers = ref<GroupMember[]>([])
+const mentionOpen = ref(false)
+const mentionIds = ref<Set<string>>(new Set())
 const forwardOpen = ref(false)
 const mobileChatOpen = ref(false)
 
@@ -327,6 +332,26 @@ async function submitRedPacket() {
   }
 }
 
+async function loadGroupMembers() {
+  groupMembers.value = []
+  const conversation = chat.activeConversation
+  if (!conversation || String(conversation.type).toUpperCase() !== 'GROUP') return
+  try {
+    const detail = await groupByConversation(String(conversation.conversationId))
+    groupMembers.value = detail.members
+  } catch {
+    groupMembers.value = []
+  }
+}
+
+function insertMention(member: GroupMember) {
+  const name = member.nickname || member.username
+  const prefix = draft.value && !draft.value.endsWith(' ') ? ' ' : ''
+  draft.value += `${prefix}@${name} `
+  mentionIds.value = new Set(mentionIds.value).add(member.userId)
+  mentionOpen.value = false
+}
+
 async function groupCreated(conversationId: string) {
   groupCreateOpen.value = false
   await chat.loadConversations()
@@ -345,8 +370,9 @@ async function send() {
   const content = draft.value
   draft.value = ''
   try {
-    await chat.send(content, quotedMessage.value?.id)
+    await chat.send(content, quotedMessage.value?.id, Array.from(mentionIds.value))
     quotedMessage.value = null
+    mentionIds.value = new Set()
     scrollToBottom()
   } catch {
     draft.value = content
@@ -354,6 +380,7 @@ async function send() {
 }
 
 watch(() => chat.messages.length, scrollToBottom)
+watch(() => chat.activeId, loadGroupMembers)
 onMounted(async () => {
   await chat.loadConversations()
   scrollToBottom()
@@ -478,6 +505,8 @@ onMounted(async () => {
           <div class="composer-tools">
             <button class="tool-btn" title="发送图片" :disabled="chat.uploading" @click="imageInput?.click()">🖼️</button>
             <button class="tool-btn" title="发送文件" :disabled="chat.uploading" @click="fileInput?.click()">📎</button>
+            <button v-if="String(chat.activeConversation.type).toUpperCase() === 'GROUP'" class="tool-btn"
+                    title="@ 成员" @click="mentionOpen = !mentionOpen">@</button>
             <button class="tool-btn" title="发红包" :disabled="chat.uploading" @click="openRedPacketCreate">🧧</button>
             <input ref="imageInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif"
                    @change="chooseAttachment($event, 'IMAGE')">
@@ -490,6 +519,13 @@ onMounted(async () => {
               <div>{{ messageText(quotedMessage) }}</div>
             </div>
             <button class="composer-quote-cancel" @click="quotedMessage = null">×</button>
+          </div>
+          <div v-if="mentionOpen" class="mention-pop">
+            <div v-for="member in groupMembers" :key="member.userId" class="mention-row"
+                 @click="insertMention(member)">
+              {{ member.nickname || member.username }}
+            </div>
+            <div v-if="!groupMembers.length" class="vue-empty">暂无成员</div>
           </div>
           <div class="composer-box">
             <textarea v-model="draft" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送"
@@ -634,6 +670,9 @@ onMounted(async () => {
 .chat-file span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .chat-file-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-size { font-size: 10px; color: var(--muted); }
+.mention-pop { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 6px; padding: 4px; }
+.mention-row { padding: 8px 10px; border-radius: 7px; font-size: 12px; cursor: pointer; }
+.mention-row:hover { background: var(--panel-2); color: var(--primary); }
 .redpacket-card {
   display: flex; align-items: center; gap: 10px; width: 230px;
   border: 0; border-radius: 12px; padding: 12px 14px; cursor: pointer; text-align: left;

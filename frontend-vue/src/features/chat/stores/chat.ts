@@ -74,7 +74,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function send(content: string, quoteMessageId?: string) {
+  async function send(content: string, quoteMessageId?: string, mentions: string[] = []) {
     const text = content.trim()
     if (!text || !activeId.value || sending.value) return
     sending.value = true
@@ -91,7 +91,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     messages.value = messages.value.concat(optimistic)
     try {
-      const saved = await chatApi.sendText(activeId.value, text, tempId, quoteMessageId)
+      const saved = await chatApi.sendText(activeId.value, text, tempId, quoteMessageId, mentions)
       const index = messages.value.findIndex((item) => item.clientMsgId === tempId)
       if (index >= 0) messages.value[index] = saved
       const current = activeConversation.value
