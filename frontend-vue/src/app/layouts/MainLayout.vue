@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import { useAuthStore } from '@/features/auth/stores/auth'
+import { useRealtimeStore } from '@/features/realtime/store'
 
 const auth = useAuthStore()
+const realtime = useRealtimeStore()
 const router = useRouter()
 const route = useRoute()
 const theme = ref<'light' | 'dark'>('light')
@@ -46,6 +48,19 @@ onMounted(() => {
     theme.value = 'light'
   }
   if (!auth.profile) auth.fetchProfile().catch(() => null)
+  realtime.connect()
+  window.addEventListener('hellochat:auth-lost', onAuthLost)
+})
+
+async function onAuthLost() {
+  realtime.disconnect()
+  await auth.logout().catch(() => null)
+  await router.replace({ name: 'login' })
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('hellochat:auth-lost', onAuthLost)
+  realtime.disconnect()
 })
 </script>
 

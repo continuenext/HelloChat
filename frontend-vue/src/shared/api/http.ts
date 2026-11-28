@@ -126,7 +126,7 @@ async function refreshSession(): Promise<AuthSession> {
   return refreshPromise
 }
 
-async function ensureToken(): Promise<string> {
+export async function ensureToken(): Promise<string> {
   if (!session) throw new AuthError()
   if (!session.expiresAt || Date.now() > session.expiresAt - 60_000) {
     await refreshSession()

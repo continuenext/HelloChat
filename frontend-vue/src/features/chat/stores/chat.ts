@@ -93,6 +93,12 @@ export const useChatStore = defineStore('chat', () => {
       const saved = await chatApi.sendText(activeId.value, text, tempId)
       const index = messages.value.findIndex((item) => item.clientMsgId === tempId)
       if (index >= 0) messages.value[index] = saved
+      const current = activeConversation.value
+      if (current) {
+        current.lastMessage = saved
+        current.lastSeq = Math.max(current.lastSeq || 0, saved.seq || 0)
+        current.updatedAt = saved.createdAt
+      }
       await markActiveRead()
     } catch (e) {
       const index = messages.value.findIndex((item) => item.clientMsgId === tempId)
@@ -118,6 +124,9 @@ export const useChatStore = defineStore('chat', () => {
       conversation.lastMessage = message
       conversation.lastSeq = Math.max(conversation.lastSeq || 0, message.seq || 0)
       conversation.updatedAt = message.createdAt
+    } else {
+      // 新会话或列表尚未同步：后台刷新，不阻塞实时消息
+      loadConversations().catch(() => null)
     }
   }
 

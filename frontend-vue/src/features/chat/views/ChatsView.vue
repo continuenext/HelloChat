@@ -2,11 +2,13 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '@/features/chat/stores/chat'
 import { useAuthStore } from '@/features/auth/stores/auth'
+import { useRealtimeStore } from '@/features/realtime/store'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { ChatMessage } from '@/features/chat/types'
 
 const chat = useChatStore()
 const auth = useAuthStore()
+const realtime = useRealtimeStore()
 const search = ref('')
 const draft = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
@@ -90,7 +92,7 @@ onMounted(async () => {
       <header class="list-head">
         <div>
           <h2>消息</h2>
-          <p>{{ chat.conversations.length }} 个会话</p>
+          <p>{{ chat.conversations.length }} 个会话 · {{ realtime.status === 'online' ? '实时在线' : (realtime.status === 'connecting' ? '连接中…' : '离线') }}</p>
         </div>
       </header>
       <div class="search-box">
