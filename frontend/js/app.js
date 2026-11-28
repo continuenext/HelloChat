@@ -4,189 +4,51 @@
    - 实时消息：WebSocket + ACK / DELIVERED / READ + 断线重连
    - AI 助手、朋友圈、红包、通话：本地演示（后续里程碑接入）
    ========================================================= */
+import { $, $$, esc, uid, pick, timeNow, grad } from './core/dom.js';
+import { IMG_GRADS, ME_COLOR } from './core/constants.js';
+import {
+  firstChar, colorFor, parseServerTime, formatTime, formatListTime, formatBytes
+} from './core/format.js';
+import { showModal, showToast } from './core/ui.js';
+import { citationHtml } from './core/citations.js';
+import { createAiFeature } from './features/ai.js';
+import { avatarHtml } from './core/avatar.js';
+import { downloadImage, openImagePreview } from './core/media.js';
+import { createCallFeature } from './features/call.js';
+import { createEmojiFeature } from './features/emoji.js';
+import {
+  defaultAiMessages, loadLocal, saveLocalData,
+  loadDeletedMessages, saveDeletedMessagesData, messageStorageBucket as storageBucket, messageKey
+} from './core/storage.js';
+
 (() => {
   'use strict';
 
-  /* ---------------- 基础工具 ---------------- */
-  const $ = (sel, parent = document) => parent.querySelector(sel);
-  const $$ = (sel, parent = document) => Array.from(parent.querySelectorAll(sel));
-  const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-  const uid = (prefix = 'id') => prefix + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-  const timeNow = () => {
-    const d = new Date();
-    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-  };
-  const grad = (a, b) => 'linear-gradient(135deg,' + a + ',' + b + ')';
+  const callFeature = createCallFeature();
+  const emojiFeature = createEmojiFeature();
 
-  const GRADS = [
-    grad('#5b8cff', '#8b5cf6'), grad('#f59e0b', '#f97316'), grad('#10b981', '#059669'),
-    grad('#fb7185', '#f43f5e'), grad('#0ea5e9', '#6366f1'), grad('#8b5cf6', '#d946ef'),
-    grad('#14b8a6', '#0ea5e9'), grad('#f43f5e', '#fb7185'), grad('#64748b', '#334155')
-  ];
-  const IMG_GRADS = [
-    grad('#0ea5e9', '#6366f1'), grad('#f59e0b', '#ec4899'), grad('#10b981', '#0ea5e9'),
-    grad('#8b5cf6', '#d946ef'), grad('#f43f5e', '#fb7185')
-  ];
-  const EMOJIS = [
-    '😀', '😄', '😁', '😆', '😊', '😋', '😎', '😍',
-    '🤔', '😅', '😂', '🥹', '😭', '😡', '👍', '👏',
-    '🙏', '💪', '🎉', '❤️', '💡', '🔥', '✨', '🍜',
-    '🍰', '☕', '🐳', '🤖', '🧧', '🚀', '🌙', '☀️'
-  ];
-  const ME_COLOR = grad('#5b8cff', '#8b5cf6');
-  const LOCAL_KEY = 'hellochat_local_v1';
   const configuredIdleMs = Number(window.HC_SESSION_IDLE_MS);
   const SESSION_IDLE_MS = configuredIdleMs >= 1000 ? configuredIdleMs : 30 * 60 * 1000;
   const ACTIVITY_THROTTLE_MS = Math.min(5000, Math.max(100, Math.floor(SESSION_IDLE_MS / 4)));
   const SESSION_CHECK_INTERVAL_MS = Math.max(250, Math.min(30000, Math.floor(SESSION_IDLE_MS / 4)));
 
-  function firstChar(name) {
-    const text = String(name || '').trim();
-    return text ? text.slice(0, 1) : '?';
-  }
-
-  function colorFor(key) {
-    const text = String(key || '');
-    let hash = 0;
-    for (let i = 0; i < text.length; i += 1) {
-      hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
-    }
-    return GRADS[hash % GRADS.length];
-  }
-
-  function parseServerTime(value) {
-    if (!value) return null;
-    const raw = String(value).trim();
-    const normalized = raw.includes('T') ? raw : raw.replace(' ', 'T');
-    // 兼容后端 LocalDateTime（无时区，按本地时间）和带 Z/偏移量的 ISO 时间
-    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
-    const date = new Date(hasZone ? normalized : normalized.slice(0, 19));
-    return Number.isNaN(date.getTime()) ? null : date;
-  }
-
-  function formatTime(value) {
-    const date = parseServerTime(value);
-    if (!date) return value || '';
-    const now = new Date();
-    const hh = String(date.getHours()).padStart(2, '0');
-    const mm = String(date.getMinutes()).padStart(2, '0');
-    if (date.toDateString() === now.toDateString()) return hh + ':' + mm;
-    return (date.getMonth() + 1) + '-' + date.getDate() + ' ' + hh + ':' + mm;
-  }
-
-  function formatListTime(value) {
-    const date = parseServerTime(value);
-    if (!date) return value || '';
-    const now = new Date();
-    const hh = String(date.getHours()).padStart(2, '0');
-    const mm = String(date.getMinutes()).padStart(2, '0');
-    if (date.toDateString() === now.toDateString()) return hh + ':' + mm;
-    return (date.getMonth() + 1) + '-' + date.getDate();
-  }
-
-  function formatBytes(value) {
-    const bytes = Number(value);
-    if (!bytes || bytes < 0) return '';
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
-  }
-
-  /* ---------------- 本地演示数据 ---------------- */
-  function defaultAiMessages() {
-    return [{
-      id: 'ai_welcome', self: false, type: 'text', time: '10:02',
-      text: '你好，我是 HelloChat AI 助手 👋\n我可以检索知识库、调用工具、使用 skills，并记住我们的对话。\n试试问我：「红包怎么防止超发？」'
-    }];
-  }
-
-  function defaultMoments() {
-    return [
-      {
-        id: 'mo1', author: { name: '林小雨', emoji: '林', color: grad('#f59e0b', '#f97316') }, time: '10 分钟前',
-        text: '周末去了趟美术馆，光影和配色都太美了 ✨',
-        images: [{ grad: grad('#f59e0b', '#ec4899'), emoji: '🎨' }, { grad: grad('#0ea5e9', '#8b5cf6'), emoji: '🖼️' }],
-        likes: ['小北', '陈子昂'], liked: true,
-        comments: [{ name: '陈子昂', text: '下次带我一个' }, { name: '林小雨', text: '好呀~' }]
-      },
-      {
-        id: 'mo2', author: { name: '陈子昂', emoji: '陈', color: grad('#8b5cf6', '#d946ef') }, time: '1 小时前',
-        text: 'Kafka 的 rebalance 又给我上了一课：消费者组扩容时，分区再平衡期间一定要处理好幂等。',
-        images: [], likes: ['林小雨'], liked: false, comments: []
-      },
-      {
-        id: 'mo3', author: { name: '王教授', emoji: '王', color: grad('#64748b', '#334155') }, time: '昨天',
-        text: '推荐一本分布式系统的经典：《Designing Data-Intensive Applications》，第三章讲存储引擎的部分值得反复读。',
-        images: [{ grad: grad('#334155', '#0f172a'), emoji: '📚' }],
-        likes: ['小北', '林小雨'], liked: true,
-        comments: [{ name: '小北', text: '已加入书单 📖' }]
-      }
-    ];
-  }
-
-  function defaultLocal() {
-    return {
-      theme: 'light',
-      aiMessages: defaultAiMessages(),
-      moments: defaultMoments(),
-      meEmoji: '🐳',
-      notifications: true
-    };
-  }
-
-  function loadLocal() {
-    const fallback = defaultLocal();
-    try {
-      const raw = localStorage.getItem(LOCAL_KEY);
-      if (!raw) return fallback;
-      const parsed = JSON.parse(raw);
-      return {
-        theme: parsed.theme === 'dark' ? 'dark' : 'light',
-        aiMessages: Array.isArray(parsed.aiMessages) && parsed.aiMessages.length ? parsed.aiMessages : fallback.aiMessages,
-        moments: Array.isArray(parsed.moments) && parsed.moments.length ? parsed.moments : fallback.moments,
-        meEmoji: parsed.meEmoji || fallback.meEmoji,
-        notifications: parsed.notifications !== false
-      };
-    } catch (e) {
-      return fallback;
-    }
-  }
-
   let local = loadLocal();
-
-  const DELETED_MESSAGES_KEY = 'hellochat_deleted_messages_v1';
   let deletedMessages = loadDeletedMessages();
 
-  function loadDeletedMessages() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(DELETED_MESSAGES_KEY) || '{}');
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (e) {
-      return {};
-    }
-  }
-
   function saveDeletedMessages() {
-    try {
-      localStorage.setItem(DELETED_MESSAGES_KEY, JSON.stringify(deletedMessages));
-    } catch (e) { /* ignore */ }
+    saveDeletedMessagesData(deletedMessages);
   }
 
-  function messageStorageBucket(chat) {
-    const conversation = chat.serverId || chat.id || 'unknown';
-    return String((state.me && state.me.id) || 'anon') + ':' + conversation;
+  function saveLocal() {
+    saveLocalData(local);
   }
 
-  function messageKey(message) {
-    if (!message) return '';
-    return String(message.serverMsgId || message.id || '');
+  function messageBucket(chat) {
+    return storageBucket(state.me && state.me.id, chat);
   }
 
   function isMessageDeleted(chat, message) {
-    const bucket = deletedMessages[messageStorageBucket(chat)];
+    const bucket = deletedMessages[messageBucket(chat)];
     return Boolean(bucket && bucket.includes(messageKey(message)));
   }
 
@@ -197,7 +59,7 @@
   function markMessageDeleted(chat, message) {
     const key = messageKey(message);
     if (!key) return;
-    const bucketKey = messageStorageBucket(chat);
+    const bucketKey = messageBucket(chat);
     const bucket = Array.isArray(deletedMessages[bucketKey])
       ? deletedMessages[bucketKey] : [];
     if (!bucket.includes(key)) {
@@ -206,18 +68,6 @@
       deletedMessages[bucketKey] = bucket;
       saveDeletedMessages();
     }
-  }
-
-  function saveLocal() {
-    try {
-      localStorage.setItem(LOCAL_KEY, JSON.stringify({
-        theme: local.theme,
-        aiMessages: local.aiMessages,
-        moments: local.moments,
-        meEmoji: local.meEmoji,
-        notifications: local.notifications
-      }));
-    } catch (e) { /* ignore */ }
   }
 
   /* ---------------- 应用状态 ---------------- */
@@ -263,20 +113,7 @@
   let knowledgeKbId = null;
   let knowledgeLoading = false;
   let knowledgeError = '';
-  let aiScope = null;
-  let aiScopeLoading = false;
-  let aiConversations = [];
-  let aiConversationId = null;
-  let aiMessages = [];
-  let aiConversationsLoading = false;
-  let aiMessagesLoading = false;
-  let aiSending = false;
-  let aiRegenerating = false;
-  let aiStreamController = null;
-  let aiHasEarlier = false;
-  let aiLoadingEarlier = false;
   let loginMode = 'login';
-  let emojiOpen = false;
   let momentDraft = '';
   let momentImageUrls = [];
   let momentUploading = false;
@@ -285,8 +122,6 @@
   let momentSearchQuery = '';
   let momentSearchResults = [];
   let momentSearchActive = false;
-  let callTimer = null;
-  let callTimeout = null;
   let wsClient = null;
   let wsStatus = 'offline';
   let wsEverConnected = false;
@@ -386,7 +221,7 @@
     stopSessionWatchers();
     const finish = () => {
       resetClientSession();
-      toast(message);
+      showToast(message);
       sessionClosing = false;
     };
     if (revokeOnServer) {
@@ -420,21 +255,7 @@
     momentSearchResults = [];
     momentSearchQuery = '';
     mobileContentOpen = false;
-    aiScope = null;
-    aiScopeLoading = false;
-    aiConversations = [];
-    aiConversationId = null;
-    aiMessages = [];
-    aiConversationsLoading = false;
-    aiMessagesLoading = false;
-    aiSending = false;
-    aiRegenerating = false;
-    aiHasEarlier = false;
-    aiLoadingEarlier = false;
-    if (aiStreamController) {
-      aiStreamController.abort();
-      aiStreamController = null;
-    }
+    aiFeature.reset();
     kbFolderTree = [];
     kbSelectedFolderId = null;
     personalKbs = [];
@@ -863,7 +684,7 @@
     const amountYuan = Number(input);
     const amountCents = Math.round(amountYuan * 100);
     if (!(amountCents >= 1)) {
-      toast('请输入有效金额');
+      showToast('请输入有效金额');
       return;
     }
     try {
@@ -875,9 +696,9 @@
       const target = $('#packetWalletBalance');
       if (target) target.textContent = walletText();
       if (view === 'settings') render();
-      toast('充值成功，余额 ' + walletText());
+      showToast('充值成功，余额 ' + walletText());
     } catch (e) {
-      toast(e.message || '充值失败');
+      showToast(e.message || '充值失败');
     }
   }
 
@@ -961,7 +782,7 @@
             '</div>';
           }).join('')
         : '<div class="empty"><div class="empty-icon">🔔</div>暂无通知</div>';
-      openModal('<h3>通知</h3>' + rows +
+      showModal('<h3>通知</h3>' + rows +
         '<div class="modal-actions"><button class="btn-primary" data-action="modal-close">知道了</button></div>');
       await window.HCApi.request('/notifications/read-all', { method: 'POST' });
       notifyUnread = 0;
@@ -975,7 +796,7 @@
     const message = frame.content
       ? frame.title + '：' + frame.content
       : frame.title || '收到一条通知';
-    toast(message);
+    showToast(message);
     notifyUnread += 1;
     updateBadges();
     if (frame.notifyType === 'FRIEND_REQUEST' || frame.notifyType === 'FRIEND_ACCEPTED') {
@@ -1133,7 +954,7 @@
       onAuthLost();
       return;
     }
-    if (error && error.message) toast(error.message);
+    if (error && error.message) showToast(error.message);
   }
 
   /* ---------------- WebSocket ---------------- */
@@ -1149,7 +970,7 @@
         wsStatus = 'online';
         const recovered = wsEverConnected;
         wsEverConnected = true;
-        if (recovered) toast('实时连接已恢复');
+        if (recovered) showToast('实时连接已恢复');
         renderListPanel();
         syncAll().catch((e) => {
           if (window.HCApi.isAuthError(e)) onAuthLost();
@@ -1375,7 +1196,7 @@
         }
       }
     }
-    toast(frame.message || '消息发送失败');
+    showToast(frame.message || '消息发送失败');
   }
 
   function onAuthLost() {
@@ -1420,7 +1241,7 @@
       if (window.HCApi.isAuthError(e)) {
         window.HCApi.clear();
       } else {
-        toast('无法连接服务器：' + e.message);
+        showToast('无法连接服务器：' + e.message);
       }
       render();
     }
@@ -1431,7 +1252,7 @@
     const password = $('#loginPassword').value.trim();
     const nickname = $('#loginNick').value.trim();
     if (!account || !password) {
-      toast('请输入账号和密码');
+      showToast('请输入账号和密码');
       return;
     }
     const button = $('#loginBtn');
@@ -1445,9 +1266,9 @@
         await window.HCApi.login(account, password);
       }
       await bootstrap();
-      toast('欢迎回来，' + state.me.name + '！');
+      showToast('欢迎回来，' + state.me.name + '！');
     } catch (e) {
-      toast(e.message || '登录失败');
+      showToast(e.message || '登录失败');
     } finally {
       button.disabled = false;
       button.textContent = original;
@@ -1482,7 +1303,7 @@
     renderListPanel();
     renderMain();
     renderDetail();
-    if (emojiOpen) showEmojiPop(); else hideEmojiPop();
+    emojiFeature.restore();
   }
 
   function softRender() {
@@ -1556,7 +1377,7 @@
   function renderListPanel() {
     if (view === 'moments' || view === 'settings' || view === 'knowledge') return;
     if (view === 'ai') {
-      renderAiListPanel();
+      aiFeature.renderListPanel();
       return;
     }
     const isContacts = view === 'contacts';
@@ -1572,55 +1393,6 @@
       : '<svg><use href="#i-plus"/></svg><span>发起群聊</span>';
     $('#listAction').title = isContacts ? '添加好友' : '发起群聊';
     renderListContent();
-  }
-
-  function renderAiListPanel() {
-    $('#listTitle').textContent = 'AI 对话';
-    $('#listSub').textContent = '每个会话独立记忆和知识库范围';
-    const input = $('#listSearch');
-    input.placeholder = '搜索 AI 对话';
-    input.value = listQuery;
-    $('#listAction').innerHTML = '<svg><use href="#i-plus"/></svg><span>新对话</span>';
-    $('#listAction').title = '新建 AI 对话';
-    renderAiConversationList();
-  }
-
-  function renderAiConversationList() {
-    const box = $('#listContent');
-    if (!box) return;
-    if (aiConversationsLoading) {
-      box.innerHTML = '<div class="ai-list-loading"><span class="kb-spinner"></span>加载对话…</div>';
-      return;
-    }
-    const query = listQuery.toLowerCase();
-    const conversations = aiConversations.filter((item) =>
-      !query || String(item.title || '').toLowerCase().includes(query)
-        || String(item.preview || '').toLowerCase().includes(query));
-    if (!conversations.length) {
-      box.innerHTML = '<div class="empty" style="padding:24px 14px">' +
-        '<div class="empty-icon">✨</div>' +
-        (query ? '没有匹配的对话' : '还没有 AI 对话') +
-        (query ? '' : '<div style="margin-top:12px">' +
-          '<button class="btn-soft" data-action="new-ai-conversation">开始新对话</button></div>') +
-        '</div>';
-      return;
-    }
-    box.innerHTML = conversations.map((item) => {
-      const active = String(item.id) === String(aiConversationId);
-      return '<div class="chat-item ai-conv-item' + (active ? ' active' : '') + '" ' +
-          'data-action="open-ai-conversation" data-conv="' + esc(item.id) + '">' +
-          '<div class="ai-conv-icon">✦</div>' +
-          '<div class="chat-main">' +
-            '<div class="chat-row"><span class="chat-name">' + esc(item.title || '新对话') + '</span>' +
-              '<span class="chat-time">' +
-                esc(formatListTime(item.lastMessageAt || item.createdAt)) + '</span></div>' +
-            '<div class="chat-row"><span class="chat-preview">' +
-              esc(item.preview || '开始新的对话') + '</span></div>' +
-          '</div>' +
-          '<button class="ai-conv-more" type="button" data-action="ai-conv-menu" ' +
-            'data-conv="' + esc(item.id) + '" title="会话操作">⋯</button>' +
-        '</div>';
-    }).join('');
   }
 
   function previewOf(chat) {
@@ -1642,7 +1414,7 @@
     const query = listQuery.toLowerCase();
 
     if (view === 'ai') {
-      renderAiConversationList();
+      aiFeature.renderConversationList();
       return;
     }
 
@@ -1742,7 +1514,7 @@
     } else if (view === 'knowledge') {
       main.innerHTML = knowledgeViewHtml();
     } else if (view === 'ai') {
-      main.innerHTML = aiViewHtml();
+      main.innerHTML = aiFeature.viewHtml();
       const box = $('#aiMessages');
       if (box) box.scrollTop = box.scrollHeight;
     }
@@ -1842,7 +1614,7 @@
           (selectedCount ? '' : ' disabled') + '>删除</button>' +
       '</div>' +
       '<div class="composer">' +
-        (chat.type === 'ai' ? aiScopeRowHtml() : '') +
+        (chat.type === 'ai' ? aiFeature.scopeRowHtml() : '') +
         '<div class="composer-tools">' +
           '<button class="tool-btn" data-action="tool-emoji" title="表情">🙂</button>' +
           '<button class="tool-btn" data-action="send-image" title="发送图片"><svg><use href="#i-image"/></svg></button>' +
@@ -1860,38 +1632,6 @@
             (mute.muted ? ' disabled' : '') + '><svg><use href="#i-send"/></svg></button>' +
         '</div>' +
       '</div>' +
-    '</div>';
-  }
-
-  function aiScopeLabel() {
-    if (!aiConversationId) return '知识库：未选择';
-    if (!aiScope) return '知识库：加载中…';
-    const items = aiScope.items || [];
-    if (!items.length) return '知识库：不使用';
-    if (aiScope.defaultScope) return '知识库：默认范围';
-    if (items.length === 1) {
-      const item = items[0];
-      if (item.wholeKb) return '知识库：' + (item.kbName || ('知识库 ' + item.kbId));
-      const folder = (item.folders || [])[0];
-      if (folder) return '知识库：' + (folder.path || folder.name);
-      return '知识库：' + (item.kbName || '未选择');
-    }
-    return '知识库：' + items.length + ' 个';
-  }
-
-  function aiScopeRowHtml() {
-    const label = aiScopeLabel();
-    return '<div class="ai-scope-row">' +
-      '<button type="button" class="ai-scope-chip" data-action="open-kb-scope" title="选择本次检索范围">' +
-        '<svg><use href="#i-book"/></svg>' +
-        '<span class="ai-scope-label">' + esc(label) + '</span>' +
-        '<span class="ai-scope-edit">切换</span>' +
-      '</button>' +
-      (aiScope && !aiScope.defaultScope
-        ? '<button type="button" class="ai-scope-reset" data-action="reset-kb-scope">恢复默认</button>'
-        : '') +
-      (aiScope && aiScope.defaultScope
-        ? '<span class="ai-scope-badge">默认</span>' : '') +
     '</div>';
   }
 
@@ -1988,34 +1728,6 @@
     return html.replace(/\n/g, '<br>');
   }
 
-  function citationHtml(citations) {
-    if (!citations || !citations.length) return '';
-    return '<div class="ai-citations"><div class="ai-citations-title">参考资料</div>' +
-      citations.map((citation, index) => {
-        const location = captureCitationLocation(citation);
-        const title = (citation.folderPath ? citation.folderPath + ' / ' : '')
-          + (citation.title || '知识库');
-        return '<div class="ai-citation" role="button" tabindex="0" data-action="toggle-citation" ' +
-          'title="' + esc(citation.snippet || '') + '">' +
-          '<span class="ai-citation-index">' + (index + 1) + '</span>' +
-          '<span class="ai-citation-body">' +
-            '<span class="ai-citation-title" title="' + esc(title) + '">' + esc(title) +
-            (location ? ' · ' + esc(location) : '') + '</span>' +
-            (citation.snippet
-              ? '<span class="ai-citation-snippet">' + esc(citation.snippet) + '</span>'
-              : '') +
-          '</span>' +
-        '</div>';
-      }).join('') + '</div>';
-  }
-
-  function captureCitationLocation(citation) {
-    const parts = [];
-    if (citation.pageNo != null) parts.push('第 ' + citation.pageNo + ' 页');
-    if (citation.sectionTitle) parts.push(citation.sectionTitle);
-    return parts.join(' · ');
-  }
-
   function bubbleHtml(chat, message) {
     if (message.recalled) {
       return '<div class="bubble recalled">消息已撤回</div>';
@@ -2070,19 +1782,6 @@
       '</div></div>';
     }
     return '<div class="bubble">' + esc(message.text || '') + '</div>';
-  }
-
-  function avatarHtml(entity, cls = '', online = false) {
-    const color = (entity && entity.color) || GRADS[0];
-    const emoji = (entity && entity.emoji) || firstChar(entity && entity.name);
-    const presence = entity && entity.presence;
-    const isOnline = Boolean(online || presence === 'ONLINE' || presence === 'BUSY');
-    const busy = presence === 'BUSY';
-    const image = entity && entity.avatarUrl
-      ? '<img src="' + esc(entity.avatarUrl) + '" alt="">' : esc(emoji);
-    return '<div class="avatar ' + cls + '" style="background:' + color + '">' +
-      image + (isOnline ? '<span class="online-dot' + (busy ? ' busy' : '') + '"></span>' : '') +
-      '</div>';
   }
 
   function presenceLabel(presence) {
@@ -2280,179 +1979,6 @@
     if (kb.scope === 'PERSONAL') return '个人';
     if (kb.scope === 'GROUP') return '群 · ' + (kb.groupName || ('#' + kb.groupId));
     return kb.visibility === 'PRIVATE' ? '全局 · 私有' : '全局 · 公开';
-  }
-
-  function kbScopeShort(scope) {
-    if (scope === 'PERSONAL') return '个人';
-    if (scope === 'GROUP') return '群';
-    return '全局';
-  }
-
-  function currentScopeValue() {
-    if (!aiScope || aiScope.defaultScope) return 'default';
-    const item = (aiScope.items || [])[0];
-    if (!item) return 'none';
-    if (item.wholeKb) return 'kb:' + item.kbId;
-    const folder = (item.folders || [])[0];
-    return folder ? 'folder:' + item.kbId + ':' + folder.id : 'none';
-  }
-
-  function scopeFolderRadios(folders, kbId, selectedValue, depth) {
-    return (folders || []).map((folder) => {
-      const value = 'folder:' + kbId + ':' + folder.id;
-      return '<label class="kb-scope-folder kb-scope-choice" style="padding-left:' +
-          (20 + depth * 16) + 'px">' +
-          '<input type="radio" name="kbScopeChoice" value="' + value + '"' +
-            (selectedValue === value ? ' checked' : '') + '>' +
-          '<span class="kb-scope-folder-name">' + esc(folder.name) + '</span>' +
-          '<span class="kb-scope-count">' + Number(folder.documentCount || 0) + '</span>' +
-        '</label>' +
-        scopeFolderRadios(folder.children || [], kbId, selectedValue, depth + 1);
-    }).join('');
-  }
-
-  function kbScopeGroupHtml(kb, selectedValue, showKbName) {
-    const kbValue = 'kb:' + kb.kbId;
-    const hasFolders = (kb.folders || []).length > 0;
-    return '<div class="kb-scope-group">' +
-        '<label class="kb-scope-kb-row kb-scope-choice">' +
-          '<input type="radio" name="kbScopeChoice" value="' + kbValue + '"' +
-            (selectedValue === kbValue ? ' checked' : '') + '>' +
-          '<span class="kb-scope-kb-name">' +
-            esc(showKbName ? kb.kbName : '整个知识库') + '</span>' +
-          '<span class="tag gray">' + esc(kbScopeShort(kb.scope)) + '</span>' +
-          '<span class="kb-scope-kb-hint">' + (hasFolders ? '包含全部文件夹' : '') + '</span>' +
-        '</label>' +
-        (hasFolders
-          ? '<div class="kb-scope-folders">' +
-              scopeFolderRadios(kb.folders, kb.kbId, selectedValue, 0) + '</div>'
-          : '') +
-      '</div>';
-  }
-
-  function kbScopeSection(title, kbs, selectedValue) {
-    if (!kbs.length) return '';
-    const showKbName = !(kbs.length === 1 && kbs[0].kbName === '我的知识库');
-    return '<div class="kb-scope-section">' +
-        '<div class="kb-scope-section-title">' + esc(title) + '</div>' +
-        kbs.map((kb) => kbScopeGroupHtml(kb, selectedValue, showKbName)).join('') +
-      '</div>';
-  }
-
-  async function openKbScopePicker() {
-    if (!aiConversationId) {
-      try {
-        await ensureAiConversation();
-      } catch (e) {
-        handleLoadError(e);
-        return;
-      }
-    }
-    let tree;
-    try {
-      [tree] = await Promise.all([
-        window.HCApi.request('/ai/kb-tree'),
-        aiScope ? Promise.resolve() : refreshAiScope()
-      ]);
-    } catch (e) {
-      handleLoadError(e);
-      return;
-    }
-    if (!aiScope) {
-      toast('知识库范围加载失败，请稍后重试');
-      return;
-    }
-    const selectedValue = currentScopeValue();
-    const mine = (tree || []).filter((kb) => kb.scope === 'PERSONAL'
-      && (kb.mine === true || (kb.mine !== false && String(kb.ownerId) === String(state.me.id))));
-    const shared = (tree || []).filter((kb) => kb.scope === 'PERSONAL' && !mine.includes(kb));
-    const groups = (tree || []).filter((kb) => kb.scope === 'GROUP');
-    const globals = (tree || []).filter((kb) => kb.scope === 'GLOBAL');
-    const sections = kbScopeSection('我的知识库', mine, selectedValue) +
-      kbScopeSection('共享给我的', shared, selectedValue) +
-      kbScopeSection('群知识库', groups, selectedValue) +
-      kbScopeSection('公共知识库', globals, selectedValue);
-    openModal(
-      '<h3>选择知识库</h3>' +
-      '<div class="kb-scope-tip">选一个目录作为本次对话的检索范围；选父目录会自动包含子目录。' +
-        '群知识库需要手动选择。</div>' +
-      '<form id="kbScopeForm" class="kb-scope-form">' +
-        '<div class="kb-scope-list">' +
-          '<label class="kb-scope-default kb-scope-choice">' +
-            '<input type="radio" name="kbScopeChoice" value="default"' +
-              (selectedValue === 'default' ? ' checked' : '') + '>' +
-            '<span><b>默认范围</b><small>我的知识库 + 公共知识库</small></span>' +
-          '</label>' +
-          (sections || '<div class="empty" style="padding:18px">暂无可读知识库</div>') +
-          '<label class="kb-scope-default kb-scope-choice">' +
-            '<input type="radio" name="kbScopeChoice" value="none"' +
-              (selectedValue === 'none' ? ' checked' : '') + '>' +
-            '<span><b>不使用知识库</b><small>只使用通用知识和内置 FAQ</small></span>' +
-          '</label>' +
-        '</div>' +
-        '<div class="modal-actions">' +
-          '<button class="btn-soft" type="button" data-action="open-knowledge">管理我的知识库</button>' +
-          '<button class="btn-soft" type="button" data-action="modal-close">取消</button>' +
-          '<button class="btn-primary" type="submit">确定</button>' +
-        '</div>' +
-      '</form>'
-    );
-  }
-
-  async function saveAiScope(form) {
-    if (!aiConversationId) return;
-    const choice = form.querySelector('input[name="kbScopeChoice"]:checked');
-    const value = choice ? choice.value : 'default';
-    const button = form.querySelector('button[type="submit"]');
-    if (button) button.disabled = true;
-    try {
-      if (value === 'default') {
-        await window.HCApi.request('/ai/chat/scope?sessionId=' +
-          encodeURIComponent(aiConversationId), { method: 'DELETE' });
-        aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
-          encodeURIComponent(aiConversationId));
-      } else if (value === 'none') {
-        aiScope = await window.HCApi.request('/ai/chat/scope', {
-          method: 'PUT', body: { sessionId: aiConversationId, items: [] }
-        });
-      } else if (value.startsWith('kb:')) {
-        aiScope = await window.HCApi.request('/ai/chat/scope', {
-          method: 'PUT',
-          body: { sessionId: aiConversationId, items: [{ kbId: value.slice(3), folderIds: [] }] }
-        });
-      } else if (value.startsWith('folder:')) {
-        const [, kbId, folderId] = value.split(':');
-        aiScope = await window.HCApi.request('/ai/chat/scope', {
-          method: 'PUT',
-          body: {
-            sessionId: aiConversationId,
-            items: [{ kbId, folderIds: [folderId] }]
-          }
-        });
-      }
-      closeModal();
-      renderMain();
-      toast(value === 'none' ? '已设为不使用知识库' : '知识库已切换');
-    } catch (e) {
-      handleLoadError(e);
-    } finally {
-      if (button) button.disabled = false;
-    }
-  }
-
-  async function resetAiScope() {
-    if (!aiConversationId) return;
-    try {
-      await window.HCApi.request('/ai/chat/scope?sessionId=' +
-        encodeURIComponent(aiConversationId), { method: 'DELETE' });
-      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
-        encodeURIComponent(aiConversationId));
-      closeModal();
-      renderMain();
-      toast('已恢复默认检索范围');
-    } catch (e) {
-      handleLoadError(e);
-    }
   }
 
   function knowledgeHeaderHtml(kb) {
@@ -2709,7 +2235,7 @@
       const allBases = bases || [];
       const visibleBases = isAdmin
         ? allBases : allBases.filter((kb) => kb.scope !== 'PERSONAL');
-      openModal(
+      showModal(
         '<h3>知识库管理</h3>' +
         '<form id="kbCreateForm" class="kb-create-form">' +
           '<div class="field"><label>知识库名称</label>' +
@@ -2738,13 +2264,13 @@
     const data = new FormData(form);
     const name = String(data.get('name') || '').trim();
     if (!name) {
-      toast('请填写知识库名称');
+      showToast('请填写知识库名称');
       return;
     }
     const scope = String(data.get('scope') || 'PERSONAL');
     const groupId = String(data.get('groupId') || '');
     if (scope === 'GROUP' && !groupId) {
-      toast('群知识库需要选择所属群');
+      showToast('群知识库需要选择所属群');
       return;
     }
     try {
@@ -2758,7 +2284,7 @@
           groupId: scope === 'GROUP' ? groupId : null
         }
       });
-      toast('知识库已创建');
+      showToast('知识库已创建');
       await openKbManager();
     } catch (e) {
       handleLoadError(e);
@@ -2769,7 +2295,7 @@
     if (!confirm('删除知识库「' + (name || '') + '」及其全部文档和向量？')) return;
     try {
       await window.HCApi.request('/ai/kbs/' + kbId, { method: 'DELETE' });
-      toast('知识库已删除');
+      showToast('知识库已删除');
       await openKbManager();
     } catch (e) {
       handleLoadError(e);
@@ -2851,10 +2377,10 @@
       const id = String(document.id);
       const previous = kbDocStatuses.get(id);
       if ((previous === 'PENDING' || previous === 'PROCESSING') && document.status === 'READY') {
-        toast('「' + document.title + '」入库完成，可以检索了');
+        showToast('「' + document.title + '」入库完成，可以检索了');
       } else if ((previous === 'PENDING' || previous === 'PROCESSING')
           && document.status === 'FAILED') {
-        toast('「' + document.title + '」入库失败：' + (document.errorMessage || '请查看详情'));
+        showToast('「' + document.title + '」入库失败：' + (document.errorMessage || '请查看详情'));
       }
       kbDocStatuses.set(id, document.status);
     });
@@ -2944,7 +2470,7 @@
           '<div id="kbSearchResults" class="kb-search-results"></div>' +
         '</form>' +
       '</section>';
-    openModal(
+    showModal(
       '<h3>知识库 · ' + esc(kbCurrent.name) + '</h3>' +
       '<div class="kb-toolbar">' +
         '<button class="btn-soft" type="button" data-action="open-kb-manager">返回列表</button>' +
@@ -3002,7 +2528,7 @@
       });
       kbSelectedFolderId = String(created.id);
       await refreshKbPage(kbCurrent.id);
-      toast('文件夹已创建');
+      showToast('文件夹已创建');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3017,7 +2543,7 @@
         method: 'PATCH', body: { name: name.trim() }
       });
       await refreshKbPage(kbCurrent.id);
-      toast('文件夹已重命名');
+      showToast('文件夹已重命名');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3031,7 +2557,7 @@
         { method: 'DELETE' });
       kbSelectedFolderId = null;
       await refreshKbPage(kbCurrent.id);
-      toast('文件夹已删除');
+      showToast('文件夹已删除');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3046,7 +2572,7 @@
   }
 
   function openKbDocMove(kbId, documentId, name) {
-    openModal(
+    showModal(
       '<h3>移动文档</h3>' +
       '<form id="kbMoveDocForm" data-kb="' + kbId + '" data-doc="' + documentId + '">' +
         '<div class="kb-hint" style="margin-bottom:10px">' + esc(name || '') + '</div>' +
@@ -3069,7 +2595,7 @@
         '/ai/kbs/' + form.dataset.kb + '/documents/' + form.dataset.doc + '/folder',
         { method: 'PATCH', body: { folderId } });
       await refreshKbPage(form.dataset.kb);
-      toast('文档已移动');
+      showToast('文档已移动');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3079,7 +2605,7 @@
     const input = form.querySelector('input[name="file"]');
     const file = input && input.files ? input.files[0] : null;
     if (!file) {
-      toast('请选择文档');
+      showToast('请选择文档');
       return;
     }
     const data = new FormData();
@@ -3097,7 +2623,7 @@
         method: 'POST', body: data
       });
       kbDocStatuses.set(String(uploaded.id), 'PENDING');
-      toast('「' + (uploaded.title || file.name) + '」已上传，正在后台解析…');
+      showToast('「' + (uploaded.title || file.name) + '」已上传，正在后台解析…');
       await refreshKbPage(form.dataset.kb);
     } catch (e) {
       handleLoadError(e);
@@ -3114,7 +2640,7 @@
     try {
       await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId,
         { method: 'DELETE' });
-      toast('文档已删除');
+      showToast('文档已删除');
       await refreshKbPage(kbId);
     } catch (e) {
       handleLoadError(e);
@@ -3125,7 +2651,7 @@
     try {
       await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId + '/reindex',
         { method: 'POST' });
-      toast('已提交重建索引任务');
+      showToast('已提交重建索引任务');
       await refreshKbPage(kbId);
     } catch (e) {
       handleLoadError(e);
@@ -3143,7 +2669,7 @@
               (chunk.sectionTitle ? ' · ' + esc(chunk.sectionTitle) : '') + '</div>' +
               '<div class="kb-chunk-text">' + esc(chunk.content) + '</div></div>').join('')
         : '<div class="empty" style="padding:18px">暂无切片</div>';
-      openModal('<h3>文档切片</h3>' + rows +
+      showModal('<h3>文档切片</h3>' + rows +
         '<div class="modal-actions"><button class="btn-soft" data-action="open-kb" data-kb="' +
         kbId + '" data-name="' + esc(kbCurrent ? kbCurrent.name : '知识库') + '">返回</button></div>');
     } catch (e) {
@@ -3174,7 +2700,7 @@
                   '">恢复此版本</button>' : '') +
             '</div></div>').join('')
         : '<div class="empty" style="padding:18px">暂无版本记录</div>';
-      openModal(
+      showModal(
         '<h3>版本历史 · ' + esc(name || '文档') + '</h3>' +
         (kbCurrent && kbCurrent.canWrite
           ? '<form id="kbVersionForm" data-kb="' + kbId + '" data-doc="' + documentId +
@@ -3200,7 +2726,7 @@
     const input = form.querySelector('input[name="file"]');
     const file = input && input.files ? input.files[0] : null;
     if (!file) {
-      toast('请选择新版本文件');
+      showToast('请选择新版本文件');
       return;
     }
     const data = new FormData();
@@ -3216,7 +2742,7 @@
     try {
       await window.HCApi.request('/ai/kbs/' + form.dataset.kb + '/documents/' +
         form.dataset.doc + '/versions', { method: 'POST', body: data });
-      toast('新版本已上传，正在后台重新入库');
+      showToast('新版本已上传，正在后台重新入库');
       await refreshKbPage(form.dataset.kb);
     } catch (e) {
       handleLoadError(e);
@@ -3233,7 +2759,7 @@
     try {
       await window.HCApi.request('/ai/kbs/' + kbId + '/documents/' + documentId +
         '/versions/' + version + '/restore', { method: 'POST' });
-      toast('已提交版本恢复，正在重新入库');
+      showToast('已提交版本恢复，正在重新入库');
       await refreshKbPage(kbId);
     } catch (e) {
       handleLoadError(e);
@@ -3253,7 +2779,7 @@
               '<div class="kb-row-actions"><button class="btn-soft danger" data-action="revoke-kb-acl"' +
                 ' data-kb="' + kbId + '" data-user="' + acl.userId + '">移除</button></div></div>').join('')
         : '<div class="empty" style="padding:14px">还没有额外授权；知识库所有者与群管理员默认拥有权限</div>';
-      openModal(
+      showModal(
         '<h3>成员权限 · ' + esc(name || '知识库') + '</h3>' +
         '<div class="kb-hint" style="margin-bottom:8px">READ 可检索；WRITE 可上传/删除文档；MANAGE 还可管理知识库与授权。</div>' +
         '<form id="kbAclForm" data-kb="' + kbId + '" class="kb-create-form">' +
@@ -3279,7 +2805,7 @@
     const data = new FormData(form);
     const username = String(data.get('username') || '').trim();
     if (!username) {
-      toast('请填写用户名');
+      showToast('请填写用户名');
       return;
     }
     try {
@@ -3287,7 +2813,7 @@
         method: 'POST',
         body: { username, permission: String(data.get('permission') || 'READ') }
       });
-      toast('授权成功');
+      showToast('授权成功');
       await openKbAcl(form.dataset.kb, kbCurrent ? kbCurrent.name : '知识库');
     } catch (e) {
       handleLoadError(e);
@@ -3298,7 +2824,7 @@
     if (!confirm('移除该用户的显式权限？')) return;
     try {
       await window.HCApi.request('/ai/kbs/' + kbId + '/acl/' + userId, { method: 'DELETE' });
-      toast('权限已移除');
+      showToast('权限已移除');
       await openKbAcl(kbId, kbCurrent ? kbCurrent.name : '知识库');
     } catch (e) {
       handleLoadError(e);
@@ -3318,7 +2844,7 @@
                 Number(item.outputTokens || 0).toLocaleString() + ' 出 tokens · ¥' +
                 Number(item.costCny || 0).toFixed(4) + '</div></div></div>').join('')
         : '<div class="empty" style="padding:14px">暂无用量记录</div>';
-      openModal(
+      showModal(
         '<h3>AI 用量与成本</h3>' +
         '<div class="kb-busy-banner" style="margin-bottom:12px">' +
           '今日 tokens：' + Number(usage.todayTokens || 0).toLocaleString() +
@@ -3340,7 +2866,7 @@
     const input = form.querySelector('input[name="query"]');
     const query = input ? input.value.trim() : '';
     if (!query) {
-      toast('请输入检索内容');
+      showToast('请输入检索内容');
       return;
     }
     const box = $('#kbSearchResults');
@@ -3753,7 +3279,7 @@
     actions.push(messageActionButton('message-multi-select', '☑️', '多选', chat, key));
     const expiredHint = isRecallExpired(message)
       ? '<div class="message-action-hint">超过 2 分钟的消息不能撤回</div>' : '';
-    openModal('<h3>消息操作</h3>' +
+    showModal('<h3>消息操作</h3>' +
       '<div class="message-preview">' +
         esc(message.recalled ? '消息已撤回' : messagePreviewText(message).slice(0, 120)) +
       '</div>' + expiredHint +
@@ -3832,11 +3358,11 @@
     closeModal();
     const text = messageCopyText(message);
     if (!text) {
-      toast('这条消息没有可复制的文本');
+      showToast('这条消息没有可复制的文本');
       return;
     }
     const copied = await copyTextToClipboard(text);
-    toast(copied ? '已复制' : '复制失败，请手动选择文本');
+    showToast(copied ? '已复制' : '复制失败，请手动选择文本');
   }
 
   function refreshLocalChatPreview(chat) {
@@ -3892,7 +3418,7 @@
       deleteMessagesLocally(chat, [message]);
       refreshMessages();
       renderListContent();
-      toast('消息已删除');
+      showToast('消息已删除');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3901,14 +3427,14 @@
   async function deleteConversationForMe() {
     const chat = activeChat();
     if (!chat || !chat.server) {
-      toast('该会话不支持删除');
+      showToast('该会话不支持删除');
       return;
     }
     if (!confirm('删除这个会话？会同步到当前账号的所有设备，以后有新消息会重新出现')) return;
     try {
       await window.HCApi.request('/conversations/' + chat.serverId, { method: 'DELETE' });
       handleConversationDeleted({ conversationId: chat.serverId });
-      toast('会话已删除');
+      showToast('会话已删除');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3947,7 +3473,7 @@
             '</div><button class="btn-soft danger" data-action="delete-favorite" data-id="' +
               favorite.id + '">删除</button></div>').join('')
         : '<div class="empty" style="padding:18px">还没有收藏消息</div>';
-      openModal('<h3>消息收藏</h3>' +
+      showModal('<h3>消息收藏</h3>' +
         '<div class="favorite-list">' + rows + '</div>' +
         '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
     } catch (e) {
@@ -3958,7 +3484,7 @@
   async function deleteFavorite(favoriteId) {
     try {
       await window.HCApi.request('/favorites/' + favoriteId, { method: 'DELETE' });
-      toast('收藏已删除');
+      showToast('收藏已删除');
       await openFavorites();
     } catch (e) {
       handleLoadError(e);
@@ -3973,7 +3499,7 @@
     try {
       await window.HCApi.request('/conversations/' + chat.serverId +
         '/messages/' + message.serverMsgId + '/favorite', { method: 'POST' });
-      toast('已收藏');
+      showToast('已收藏');
     } catch (e) {
       handleLoadError(e);
     }
@@ -3983,18 +3509,18 @@
     const messages = selectedMessages();
     const text = messages.map(messageCopyText).filter(Boolean).join('\n');
     if (!text) {
-      toast('选中的消息没有可复制的文本');
+      showToast('选中的消息没有可复制的文本');
       return;
     }
     const copied = await copyTextToClipboard(text);
-    toast(copied ? '已复制 ' + messages.length + ' 条消息' : '复制失败，请手动选择文本');
+    showToast(copied ? '已复制 ' + messages.length + ' 条消息' : '复制失败，请手动选择文本');
   }
 
   async function deleteSelectedMessages() {
     const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
     const messages = selectedMessages();
     if (!chat || !messages.length) {
-      toast('请先选择消息');
+      showToast('请先选择消息');
       return;
     }
     if (!confirm('删除选中的 ' + messages.length +
@@ -4005,7 +3531,7 @@
       resetMessageSelection();
       refreshMessages();
       renderListContent();
-      toast('已删除 ' + messages.length + ' 条消息');
+      showToast('已删除 ' + messages.length + ' 条消息');
     } catch (e) {
       handleLoadError(e);
     }
@@ -4110,7 +3636,7 @@
   function jumpToMessage(messageId) {
     const row = document.getElementById('m_' + messageId);
     if (!row) {
-      toast('原消息不在当前已加载的消息中');
+      showToast('原消息不在当前已加载的消息中');
       return;
     }
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -4133,7 +3659,7 @@
         serverMsgId: recalled.id || messageId,
         seq: recalled.seq
       });
-      toast('已撤回');
+      showToast('已撤回');
     } catch (e) {
       handleLoadError(e);
     }
@@ -4145,7 +3671,7 @@
     if (!chat || !message) return;
     const targets = state.chats.filter((item) => item.server && item.type !== 'ai');
     closeModal();
-    openModal('<h3>转发到</h3>' +
+    showModal('<h3>转发到</h3>' +
       '<div class="forward-list">' +
         targets.map((target) =>
           '<button class="forward-target" data-action="forward-to" data-source-chat="' + chat.id +
@@ -4170,7 +3696,7 @@
             targetConversationIds: [target.serverId]
           }
         });
-      toast('已转发给 ' + target.name);
+      showToast('已转发给 ' + target.name);
     } catch (e) {
       handleLoadError(e);
     }
@@ -4182,10 +3708,10 @@
     const members = (chat.members || []).filter((member) =>
       String(member.id) !== String(state.me.id));
     if (!members.length) {
-      toast('群成员还没加载完成');
+      showToast('群成员还没加载完成');
       return;
     }
-    openModal('<h3>提醒谁</h3>' +
+    showModal('<h3>提醒谁</h3>' +
       '<div class="mention-list">' + members.map((member) =>
         '<button class="mention-target" data-action="insert-mention" data-user="' + esc(member.id) +
         '" data-name="' + esc(member.name) + '">' + avatarHtml(member, 'sm') +
@@ -4290,703 +3816,8 @@
       });
     } catch (e) {
       temp.status = '发送失败';
-      toast(e.message || '发送失败');
+      showToast(e.message || '发送失败');
       if (isActiveChat(chat.id)) refreshMessages();
-    }
-  }
-
-  function aiConversationById(id) {
-    return aiConversations.find((item) => String(item.id) === String(id)) || null;
-  }
-
-  function currentAiConversation() {
-    return aiConversationId ? aiConversationById(aiConversationId) : null;
-  }
-
-  function aiConversationTitle() {
-    const conversation = currentAiConversation();
-    return conversation && conversation.title ? conversation.title : 'AI 助手';
-  }
-
-  function formatAiMessageTime(value) {
-    if (!value) return '';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '';
-    const now = new Date();
-    const sameDay = date.getFullYear() === now.getFullYear()
-      && date.getMonth() === now.getMonth()
-      && date.getDate() === now.getDate();
-    const time = date.toLocaleTimeString('zh-CN', {
-      hour: '2-digit', minute: '2-digit', hour12: false
-    });
-    if (sameDay) return time;
-    return String(date.getMonth() + 1).padStart(2, '0') + '-' +
-      String(date.getDate()).padStart(2, '0') + ' ' + time;
-  }
-
-  function aiMessageRowHtml(message, isLastAssistant) {
-    const role = message.role === 'user' ? 'user' : 'assistant';
-    const roleLabel = role === 'user' ? '我' : 'AI';
-    const timeValue = role === 'assistant'
-      ? (message.completedAt || message.createdAt)
-      : message.createdAt;
-    const timeText = message.streaming ? '' : formatAiMessageTime(timeValue);
-    const roleHtml = '<div class="ai-role"><span>' + roleLabel + '</span>' +
-      (timeText ? '<span class="ai-msg-time" title="' + esc(String(timeValue || '')) + '">' +
-        esc(timeText) + '</span>' : '') + '</div>';
-    if (role === 'assistant' && message.thinking) {
-      return '<div class="ai-msg assistant">' + roleHtml +
-        '<div class="ai-bubble ai-thinking">正在思考' +
-        '<span class="typing"><span></span><span></span><span></span></span></div></div>';
-    }
-    let content;
-    if (role === 'assistant' && window.HCMarkdown) {
-      content = window.HCMarkdown.render(message.content || '');
-    } else {
-      content = esc(message.content || '').replace(/\n/g, '<br>');
-    }
-    const fallback = message.modelAvailable === false
-      ? '<div class="ai-fallback-tag">模型暂不可用，已返回降级提示</div>' : '';
-    const stopped = message.stopped
-      ? '<div class="ai-fallback-tag">已停止生成</div>' : '';
-    let actions = '';
-    if (role === 'assistant' && !message.thinking && !message.streaming) {
-      const persisted = message.id && !String(message.id).startsWith('tmp_');
-      const like = message.feedback === 'LIKE';
-      const dislike = message.feedback === 'DISLIKE';
-      actions = '<div class="ai-msg-actions">' +
-        (persisted
-          ? '<button type="button" class="ai-action' + (like ? ' active' : '') + '" ' +
-              'data-action="ai-feedback" data-message-id="' + esc(String(message.id)) + '" ' +
-              'data-feedback="LIKE" aria-pressed="' + (like ? 'true' : 'false') + '" ' +
-              'title="回答有帮助">👍</button>' +
-            '<button type="button" class="ai-action' + (dislike ? ' active' : '') + '" ' +
-              'data-action="ai-feedback" data-message-id="' + esc(String(message.id)) + '" ' +
-              'data-feedback="DISLIKE" aria-pressed="' + (dislike ? 'true' : 'false') + '" ' +
-              'title="回答没帮助">👎</button>'
-          : '') +
-        (isLastAssistant
-          ? '<button type="button" class="ai-action ai-action-text" data-action="ai-regenerate" ' +
-              'title="重新生成回答"' + (aiRegenerating ? ' disabled' : '') + '>' +
-              (aiRegenerating ? '生成中…' : '重新生成') + '</button>'
-          : '') +
-      '</div>';
-    }
-    return '<div class="ai-msg ' + role + '">' +
-      roleHtml +
-      '<div class="ai-bubble">' + content + fallback + stopped +
-        citationHtml(message.citations) + '</div>' + actions + '</div>';
-  }
-
-  function aiEmptyHtml() {
-    return '<div class="ai-empty">' +
-      '<div class="ai-empty-icon">✦</div>' +
-      '<h3>开始一个新的对话</h3>' +
-      '<p>选择知识库后可以只在自己的资料里提问；每个对话独立记忆和范围。</p>' +
-      '<div class="ai-suggestions">' +
-        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
-          'data-prompt="帮我整理一份 408 考研的复习计划">整理 408 复习计划</button>' +
-        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
-          'data-prompt="用三句话介绍一下 HelloChat 的架构">介绍 HelloChat 架构</button>' +
-        '<button type="button" class="ai-suggestion" data-action="ai-suggestion" ' +
-          'data-prompt="帮我把下面这段聊天整理成会议纪要：">整理会议纪要</button>' +
-      '</div></div>';
-  }
-
-  function aiMessagesHtmlView() {
-    if (aiMessagesLoading) {
-      return '<div class="ai-list-loading"><span class="kb-spinner"></span>加载对话…</div>';
-    }
-    if (!aiMessages.length) return aiEmptyHtml();
-    let lastAssistant = -1;
-    for (let i = aiMessages.length - 1; i >= 0; i -= 1) {
-      if (aiMessages[i].role === 'assistant') {
-        lastAssistant = i;
-        break;
-      }
-    }
-    const older = aiHasEarlier
-      ? '<div class="ai-load-older"><button type="button" class="btn-soft" ' +
-        'data-action="load-older-ai"' + (aiLoadingEarlier ? ' disabled' : '') + '>' +
-        (aiLoadingEarlier ? '加载中…' : '加载更早消息') + '</button></div>'
-      : '';
-    return older + aiMessages.map((message, index) =>
-      aiMessageRowHtml(message, index === lastAssistant)).join('');
-  }
-
-  function aiViewHtml() {
-    const conversation = currentAiConversation();
-    const title = aiConversationTitle();
-    const subtitle = conversation
-      ? '独立记忆 · ' + esc(aiScopeLabel()) + ' · 流式回答'
-      : '新对话 · 选择知识库后提问';
-    return '<div class="chat-view ai-workspace">' +
-      '<header class="chat-head">' +
-        '<div class="chat-head-left">' +
-          '<button class="icon-btn mobile-back" data-action="ai-back-to-list" aria-label="返回会话列表">‹</button>' +
-          '<div class="who"><div class="who-text"><div class="who-name">' + esc(title) + '</div>' +
-            '<div class="who-sub">' + subtitle + '</div></div></div>' +
-        '</div>' +
-        '<div class="chat-actions">' +
-          (conversation
-            ? '<button class="icon-btn" data-action="rename-ai-conversation" title="重命名对话">' +
-              '<svg><use href="#i-edit"/></svg></button>' : '') +
-          '<button class="icon-btn" data-action="open-ai-settings" title="AI 设置">' +
-            '<svg><use href="#i-more"/></svg></button>' +
-        '</div>' +
-      '</header>' +
-      '<div class="messages ai-messages" id="aiMessages">' + aiMessagesHtmlView() + '</div>' +
-      '<div class="composer ai-composer">' +
-        aiScopeRowHtml() +
-        '<div class="composer-box">' +
-          '<textarea id="aiInput" rows="1" maxlength="4000" ' +
-            'placeholder="' + (aiSending || aiRegenerating
-              ? (aiRegenerating ? '正在重新生成…' : 'AI 正在回答…')
-              : '输入问题，Enter 发送 · Shift+Enter 换行') + '"' +
-            (aiSending || aiRegenerating ? ' disabled' : '') + '></textarea>' +
-          (aiSending
-            ? '<button class="send-btn stop-btn" data-action="stop-ai" title="停止生成">' +
-              '<span class="stop-square"></span></button>'
-            : '<button class="send-btn" data-action="send-ai" title="发送"' +
-              (aiRegenerating ? ' disabled' : '') +
-              '><svg><use href="#i-send"/></svg></button>') +
-        '</div>' +
-      '</div>' +
-    '</div>';
-  }
-
-  function renderAiMessagesOnly(keepScroll) {
-    const box = $('#aiMessages');
-    if (!box) return;
-    const previousHeight = box.scrollHeight;
-    const previousTop = box.scrollTop;
-    box.innerHTML = aiMessagesHtmlView();
-    box.scrollTop = keepScroll
-      ? box.scrollHeight - previousHeight + previousTop
-      : box.scrollHeight;
-  }
-
-  async function loadAiConversations() {
-    aiConversationsLoading = true;
-    if (view === 'ai') render();
-    try {
-      aiConversations = await window.HCApi.request('/ai/conversations?limit=50') || [];
-      if (aiConversationId && !aiConversationById(aiConversationId)) {
-        aiConversationId = null;
-        aiMessages = [];
-        aiScope = null;
-      }
-      if (!aiConversationId && aiConversations.length) {
-        aiConversationId = String(aiConversations[0].id);
-        await loadAiConversationData(aiConversationId);
-      } else if (aiConversationId) {
-        await loadAiConversationData(aiConversationId);
-      } else {
-        aiMessages = [];
-        aiScope = null;
-      }
-    } catch (e) {
-      handleLoadError(e);
-    } finally {
-      aiConversationsLoading = false;
-      if (view === 'ai') render();
-    }
-  }
-
-  function aiMessageFromServer(message) {
-    return {
-      id: String(message.id),
-      role: message.role,
-      content: message.content || '',
-      citations: message.citations || [],
-      modelAvailable: message.modelAvailable !== false,
-      createdAt: message.createdAt,
-      feedback: message.feedback || null,
-      completedAt: message.role === 'assistant' ? message.createdAt : null,
-      stopped: false,
-      thinking: false
-    };
-  }
-
-  async function loadAiConversationData(conversationId) {
-    aiMessagesLoading = true;
-    aiHasEarlier = false;
-    aiLoadingEarlier = false;
-    const [messages, scope] = await Promise.all([
-      // 多取一条用于判断是否还有更早消息；界面只展示最近 50 条。
-      window.HCApi.request('/ai/conversations/' + encodeURIComponent(conversationId) + '/messages?limit=51'),
-      window.HCApi.request('/ai/chat/scope?sessionId=' + encodeURIComponent(conversationId))
-        .catch(() => null)
-    ]);
-    const items = messages || [];
-    aiHasEarlier = items.length > 50;
-    aiMessages = (items.length > 50 ? items.slice(items.length - 50) : items)
-      .map(aiMessageFromServer);
-    aiScope = scope || null;
-    aiMessagesLoading = false;
-  }
-
-  async function loadEarlierAiMessages() {
-    if (aiLoadingEarlier || !aiHasEarlier || !aiConversationId || !aiMessages.length) return;
-    const beforeId = aiMessages[0].id;
-    if (!/^\d+$/.test(String(beforeId))) return;
-    aiLoadingEarlier = true;
-    renderAiMessagesOnly(true);
-    try {
-      const items = await window.HCApi.request('/ai/conversations/' +
-        encodeURIComponent(aiConversationId) + '/messages?limit=51&beforeId=' +
-        encodeURIComponent(beforeId)) || [];
-      const seen = new Set(aiMessages.map((message) => String(message.id)));
-      const older = items.map(aiMessageFromServer)
-        .filter((message) => !seen.has(String(message.id)));
-      aiMessages = older.concat(aiMessages);
-      aiHasEarlier = items.length > 50;
-      aiLoadingEarlier = false;
-      renderAiMessagesOnly(true);
-    } catch (e) {
-      aiLoadingEarlier = false;
-      renderAiMessagesOnly(true);
-      handleLoadError(e);
-    }
-  }
-
-  async function openAiConversation(conversationId) {
-    aiConversationId = String(conversationId);
-    mobileContentOpen = true;
-    aiMessagesLoading = true;
-    aiScope = null;
-    if (view === 'ai') render();
-    try {
-      await loadAiConversationData(aiConversationId);
-    } catch (e) {
-      handleLoadError(e);
-      aiMessages = [];
-    } finally {
-      aiMessagesLoading = false;
-      if (view === 'ai') render();
-    }
-  }
-
-  function newAiConversation() {
-    view = 'ai';
-    aiConversationId = null;
-    aiMessages = [];
-    aiScope = null;
-    aiMessagesLoading = false;
-    aiSending = false;
-    aiRegenerating = false;
-    aiHasEarlier = false;
-    aiLoadingEarlier = false;
-    mobileContentOpen = true;
-    listQuery = '';
-    render();
-    const input = $('#aiInput');
-    if (input) input.focus();
-  }
-
-  async function ensureAiConversation() {
-    if (aiConversationId) return aiConversationId;
-    const created = await window.HCApi.request('/ai/conversations', {
-      method: 'POST', body: { title: '新对话' }
-    });
-    aiConversationId = String(created.id);
-    const exists = aiConversations.some((item) => String(item.id) === aiConversationId);
-    if (!exists) aiConversations.unshift(created);
-    aiScope = null;
-    renderListContent();
-    return aiConversationId;
-  }
-
-  async function refreshAiConversationList() {
-    try {
-      const list = await window.HCApi.request('/ai/conversations?limit=50') || [];
-      aiConversations = list;
-      if (aiConversationId && !aiConversationById(aiConversationId)) {
-        aiConversationId = null;
-      }
-      if (view === 'ai') {
-        renderListContent();
-        render();
-      }
-    } catch (e) {
-      // 列表刷新失败不打断当前回答
-    }
-  }
-
-  function aiSuggestion(text) {
-    const input = $('#aiInput');
-    if (!input) return;
-    input.value = text;
-    input.focus();
-    input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 120) + 'px';
-  }
-
-  async function sendAiMessageView() {
-    if (aiSending || aiRegenerating) return;
-    const input = $('#aiInput');
-    const text = input ? input.value.trim() : '';
-    if (!text) return;
-    if (text.length > 4000) {
-      toast('消息不能超过 4000 字');
-      return;
-    }
-    let conversationId;
-    try {
-      conversationId = await ensureAiConversation();
-      if (!aiScope) {
-        await refreshAiScope();
-      }
-    } catch (e) {
-      handleLoadError(e);
-      return;
-    }
-    aiSending = true;
-    if (input) input.value = '';
-    aiMessages.push({
-      id: 'tmp_u_' + Date.now().toString(36), role: 'user',
-      content: text, citations: [], modelAvailable: true, createdAt: new Date().toISOString()
-    });
-    const assistant = {
-      id: 'tmp_a_' + Date.now().toString(36), role: 'assistant', content: '',
-      citations: [], modelAvailable: true, createdAt: new Date().toISOString(),
-      feedback: null, thinking: true, streaming: true
-    };
-    aiMessages.push(assistant);
-    renderAiMessagesOnly();
-    renderMain();
-    const controller = new AbortController();
-    aiStreamController = controller;
-    let completed = false;
-    let aborted = false;
-    let renderTimer = null;
-    const scheduleRender = () => {
-      if (renderTimer) return;
-      renderTimer = setTimeout(() => {
-        renderTimer = null;
-        renderAiMessagesOnly();
-      }, 60);
-    };
-    let streamError = '';
-    try {
-      const clientRequestId = 'ai_' + Date.now().toString(36) + '_' +
-        Math.random().toString(36).slice(2, 10);
-      await window.HCApi.streamRequest('/ai/chat/stream', {
-        sessionId: conversationId,
-        clientRequestId,
-        message: text
-      }, (event, data) => {
-        if (event === 'meta') {
-          assistant.citations = (data && data.citations) || [];
-        } else if (event === 'delta') {
-          assistant.thinking = false;
-          assistant.content += (data && data.content) || '';
-          scheduleRender();
-        } else if (event === 'done') {
-          completed = true;
-          assistant.completedAt = new Date().toISOString();
-          if (data && data.messageId) {
-            assistant.id = String(data.messageId);
-          }
-        } else if (event === 'error') {
-          streamError = (data && data.message) || 'AI 生成失败';
-        }
-      }, { signal: controller.signal });
-    } catch (e) {
-      if (e && e.name === 'AbortError') {
-        aborted = true;
-      } else {
-        streamError = e.message || 'AI 生成失败';
-      }
-    } finally {
-      if (renderTimer) {
-        clearTimeout(renderTimer);
-        renderTimer = null;
-      }
-      if (aiStreamController === controller) aiStreamController = null;
-      assistant.thinking = false;
-      assistant.streaming = false;
-      if (!assistant.completedAt) assistant.completedAt = new Date().toISOString();
-      const stopped = (controller.stopped || aborted) && !completed;
-      if (stopped) {
-        assistant.stopped = Boolean(assistant.content);
-        if (!assistant.content) {
-          const index = aiMessages.indexOf(assistant);
-          if (index >= 0) aiMessages.splice(index, 1);
-        }
-      } else if (streamError) {
-        assistant.content = assistant.content || ('AI 生成失败：' + streamError);
-        assistant.modelAvailable = false;
-        toast(streamError);
-      } else if (!assistant.content) {
-        assistant.content = 'AI 没有返回内容，请稍后重试。';
-        assistant.modelAvailable = false;
-      }
-      aiSending = false;
-      renderMain();
-      await refreshAiConversationList();
-    }
-  }
-
-  function stopAiGeneration() {
-    if (!aiStreamController) return;
-    const controller = aiStreamController;
-    const conversationId = aiConversationId;
-    if (conversationId) {
-      // 先通知后端取消，再断开本地 SSE；即使后端未及时收到，断开也会触发取消。
-      window.HCApi.request('/ai/chat/cancel?sessionId=' + encodeURIComponent(conversationId), {
-        method: 'POST'
-      }).catch(() => null);
-    }
-    controller.stopped = true;
-    controller.abort();
-  }
-
-  async function setAiFeedback(messageId, feedback) {
-    if (!aiConversationId) return;
-    const message = aiMessages.find((item) => String(item.id) === String(messageId));
-    if (!message) return;
-    const next = message.feedback === feedback ? 'NONE' : feedback;
-    try {
-      const updated = await window.HCApi.request('/ai/conversations/' +
-        encodeURIComponent(aiConversationId) + '/messages/' +
-        encodeURIComponent(String(messageId)) + '/feedback', {
-        method: 'POST',
-        body: { feedback: next }
-      });
-      message.feedback = updated && updated.feedback ? updated.feedback : null;
-      renderAiMessagesOnly(true);
-    } catch (e) {
-      handleLoadError(e);
-    }
-  }
-
-  async function regenerateAiAnswer() {
-    if (aiSending || aiRegenerating || !aiConversationId) return;
-    const lastAssistant = [...aiMessages].reverse()
-      .find((message) => message.role === 'assistant' && !message.thinking);
-    if (!lastAssistant) return;
-    aiRegenerating = true;
-    renderMain();
-    try {
-      const result = await window.HCApi.request('/ai/conversations/' +
-        encodeURIComponent(aiConversationId) + '/regenerate', { method: 'POST' });
-      lastAssistant.id = result.messageId ? String(result.messageId) : lastAssistant.id;
-      lastAssistant.content = result.answer || '';
-      lastAssistant.citations = result.citations || [];
-      lastAssistant.modelAvailable = result.modelAvailable !== false;
-      lastAssistant.feedback = null;
-      lastAssistant.completedAt = new Date().toISOString();
-      lastAssistant.stopped = false;
-      toast('已重新生成');
-    } catch (e) {
-      handleLoadError(e);
-    } finally {
-      aiRegenerating = false;
-      renderMain();
-      await refreshAiConversationList();
-    }
-  }
-
-  function openAiConversationMenu(conversationId) {
-    const conversation = aiConversationById(conversationId);
-    if (!conversation) return;
-    openModal(
-      '<h3>对话操作</h3>' +
-      '<div class="kb-hint" style="margin-bottom:12px">' + esc(conversation.title || '新对话') + '</div>' +
-      '<div class="modal-actions">' +
-        '<button class="btn-soft" type="button" data-action="rename-ai-conversation" ' +
-          'data-conv="' + esc(conversationId) + '">重命名</button>' +
-        '<button class="btn-soft danger" type="button" data-action="delete-ai-conversation" ' +
-          'data-conv="' + esc(conversationId) + '">删除</button>' +
-        '<button class="btn-soft" type="button" data-action="modal-close">取消</button>' +
-      '</div>'
-    );
-  }
-
-  async function renameAiConversation(conversationId) {
-    const id = conversationId || aiConversationId;
-    const conversation = aiConversationById(id);
-    if (!conversation) return;
-    const title = prompt('重命名对话', conversation.title || '新对话');
-    if (!title || !title.trim() || title.trim() === conversation.title) return;
-    try {
-      const updated = await window.HCApi.request('/ai/conversations/' + encodeURIComponent(id), {
-        method: 'PATCH', body: { title: title.trim() }
-      });
-      aiConversations = aiConversations.map((item) =>
-        String(item.id) === String(id) ? Object.assign({}, item, updated) : item);
-      closeModal();
-      render();
-      toast('对话已重命名');
-    } catch (e) {
-      handleLoadError(e);
-    }
-  }
-
-  async function deleteAiConversation(conversationId) {
-    const id = conversationId || aiConversationId;
-    const conversation = aiConversationById(id);
-    if (!conversation) return;
-    if (!confirm('删除对话「' + (conversation.title || '新对话') + '」及其历史消息？')) return;
-    try {
-      await window.HCApi.request('/ai/conversations/' + encodeURIComponent(id), { method: 'DELETE' });
-      aiConversations = aiConversations.filter((item) => String(item.id) !== String(id));
-      closeModal();
-      if (String(aiConversationId) === String(id)) {
-        aiConversationId = null;
-        aiMessages = [];
-        aiScope = null;
-        if (aiConversations.length) {
-          await openAiConversation(aiConversations[0].id);
-          return;
-        }
-      }
-      render();
-      toast('对话已删除');
-    } catch (e) {
-      handleLoadError(e);
-    }
-  }
-
-  function aiBackToList() {
-    mobileContentOpen = false;
-    render();
-  }
-
-  async function refreshAiHistory() {
-    try {
-      const data = await window.HCApi.request('/ai/history?sessionId=default');
-      const turns = (data && data.turns) || [];
-      if (!turns.length) return;
-      local.aiMessages = turns.map((turn, index) => ({
-        id: 'ai_hist_' + index,
-        self: turn.role === 'user',
-        type: 'text',
-        text: turn.content || '',
-        time: formatTime(turn.createdAt)
-      }));
-      saveLocal();
-    } catch (e) {
-      // AI 未启用/网络失败时保留本地演示消息
-    }
-  }
-
-  async function refreshAiScope() {
-    if (!aiConversationId) {
-      aiScope = null;
-      return null;
-    }
-    if (aiScopeLoading) return aiScope;
-    aiScopeLoading = true;
-    try {
-      aiScope = await window.HCApi.request('/ai/chat/scope?sessionId=' +
-        encodeURIComponent(aiConversationId));
-    } catch (e) {
-      aiScope = null;
-    } finally {
-      aiScopeLoading = false;
-      if (view === 'ai') renderMain();
-    }
-    return aiScope;
-  }
-
-  async function openAiSettings() {
-    let status = null;
-    let quota = null;
-    try {
-      [status, quota] = await Promise.all([
-        window.HCApi.request('/ai/status'),
-        window.HCApi.request('/ai/quota').catch(() => null)
-      ]);
-    } catch (e) {
-      // 状态读取失败不影响打开设置
-    }
-    const admin = state.me && state.me.role === 'ADMIN';
-    const conversation = currentAiConversation();
-    openModal(
-      '<h3>AI 设置</h3>' +
-      '<div class="setting-card"><h4>运行状态</h4>' +
-        '<div class="setting-row"><div class="setting-label">当前模型</div>' +
-          '<div>' + esc(status && status.model ? status.model : '未知') + '</div></div>' +
-        '<div class="setting-row"><div class="setting-label">知识库 RAG</div>' +
-          '<div>' + (status && status.ragReady ? '已就绪' : '未就绪') + '</div></div>' +
-        '<div class="setting-row"><div class="setting-label">检索范围</div>' +
-          '<div>' + esc(aiScopeLabel()) + '</div></div>' +
-        '<div class="setting-row"><div class="setting-label">今日额度</div>' +
-          '<div>' + (quota && Number(quota.limit) > 0
-            ? Number(quota.used || 0).toLocaleString() + ' / ' +
-              Number(quota.limit).toLocaleString() + ' tokens'
-            : '不限额') + '</div></div>' +
-      '</div>' +
-      '<div class="setting-card"><h4>对话</h4>' +
-        '<div class="setting-row"><div class="setting-label">当前对话</div>' +
-          '<div>' + esc(conversation ? (conversation.title || '新对话') : '尚未创建对话') + '</div></div>' +
-        '<div class="setting-row"><div class="setting-label">说明</div>' +
-          '<div>清空后 AI 不再记得本次上下文，历史消息会被删除</div></div>' +
-        '<div class="modal-actions">' +
-          '<button class="btn-soft" type="button" data-action="export-ai-chat">导出对话</button>' +
-          '<button class="btn-soft danger" type="button" data-action="clear-ai-chat">清空对话</button>' +
-          (admin ? '<button class="btn-soft" type="button" data-action="open-kb-usage">AI 用量</button>' : '') +
-          '<button class="btn-soft" type="button" data-action="modal-close">关闭</button>' +
-        '</div>' +
-      '</div>'
-    );
-  }
-
-  function exportAiChat() {
-    const lines = [];
-    for (const message of aiMessages || []) {
-      if (message.thinking || !message.content) continue;
-      lines.push((message.role === 'user' ? '我' : 'AI') + ': ' + message.content);
-      if (Array.isArray(message.citations) && message.citations.length) {
-        lines.push('参考资料: ' + message.citations.map((citation) =>
-          (citation.folderPath ? citation.folderPath + ' / ' : '') +
-          (citation.title || '知识库')).join('；'));
-      }
-    }
-    if (!lines.length) {
-      toast('当前没有可导出的对话');
-      return;
-    }
-    const blob = new Blob([lines.join('\n\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'hellochat-ai-chat.txt';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast('对话已导出');
-  }
-
-  async function clearAiChat() {
-    if (!aiConversationId) {
-      toast('当前还没有对话');
-      return;
-    }
-    if (aiSending) {
-      toast('请先停止生成，再清空对话');
-      return;
-    }
-    if (!confirm('清空当前 AI 对话？AI 将不再记得本次上下文。')) return;
-    try {
-      await window.HCApi.request('/ai/conversations/' +
-        encodeURIComponent(aiConversationId) + '/messages', { method: 'DELETE' });
-      aiMessages = [];
-      aiHasEarlier = false;
-      aiLoadingEarlier = false;
-      const conversation = currentAiConversation();
-      if (conversation) {
-        conversation.preview = null;
-        conversation.lastMessageAt = null;
-      }
-      closeModal();
-      render();
-      toast('AI 对话已清空');
-    } catch (e) {
-      handleLoadError(e);
     }
   }
 
@@ -5150,7 +3981,7 @@
     chat.quoteTarget = null;
     const maxBytes = kind === 'IMAGE' ? 5 * 1024 * 1024 : 20 * 1024 * 1024;
     if (file.size > maxBytes) {
-      toast(kind === 'IMAGE' ? '图片不能超过 5MB' : '文件不能超过 20MB');
+      showToast(kind === 'IMAGE' ? '图片不能超过 5MB' : '文件不能超过 20MB');
       return;
     }
     try {
@@ -5267,7 +4098,7 @@
       const countField = single
         ? '<div class="field"><label>红包个数</label><input name="count" type="number" value="1" readonly></div>'
         : '<div class="field"><label>红包个数</label><input name="count" type="number" min="1" max="100" step="1" value="5" required></div>';
-      openModal(
+      showModal(
         '<h3>发红包 · ' + esc(chat.name) + '</h3>' +
         '<form id="redPacketForm">' +
           '<div class="setting-row"><div class="setting-label">钱包余额</div>' +
@@ -5285,7 +4116,7 @@
       );
       return;
     }
-    openModal(
+    showModal(
       '<h3>发红包 · ' + esc(chat.name) + '</h3>' +
       '<form id="redPacketForm">' +
         '<div class="field"><label>红包类型</label><select name="type">' +
@@ -5314,7 +4145,7 @@
     const type = String(data.get('type') || 'lucky');
     const blessing = String(data.get('blessing') || '').trim() || '恭喜发财，大吉大利';
     if (!(amount > 0) || !(count >= 1) || amount < count * 0.01) {
-      toast('金额或个数不合法');
+      showToast('金额或个数不合法');
       return;
     }
     const message = {
@@ -5326,7 +4157,7 @@
     closeModal();
     refreshMessages();
     renderListContent();
-    toast('红包已发出（演示）');
+    showToast('红包已发出（演示）');
 
     setTimeout(() => {
       if (!local.aiMessages.find((item) => item.id === message.id)) return;
@@ -5351,11 +4182,11 @@
     const blessing = String(data.get('blessing') || '').trim() || '恭喜发财，大吉大利';
     const totalAmountCents = Math.round(amountYuan * 100);
     if (!(totalAmountCents >= 1) || !(count >= 1) || totalAmountCents < count) {
-      toast('金额或个数不合法（每个红包至少 1 分）');
+      showToast('金额或个数不合法（每个红包至少 1 分）');
       return;
     }
     if (state.wallet.loaded && totalAmountCents > state.wallet.balanceCents) {
-      toast('钱包余额不足，请先充值');
+      showToast('钱包余额不足，请先充值');
       return;
     }
     try {
@@ -5371,7 +4202,7 @@
         }
       });
       closeModal();
-      toast('红包已发出 🧧');
+      showToast('红包已发出 🧧');
       refreshWallet().catch(() => {});
       await refreshConversations();
       const current = state.chats.find((item) => item.serverId === chat.serverId);
@@ -5396,7 +4227,7 @@
         '<div class="request-msg">' + esc(formatListTime(record.claimedAt)) + '</div></div>' +
         '<div>¥' + (Number(record.amountCents) / 100).toFixed(2) + '</div></div>'
       ).join('') || '<div class="empty" style="padding:16px">暂无领取记录</div>';
-      openModal(
+      showModal(
         '<h3>红包详情</h3>' +
         '<div class="setting-card"><h4>' + esc(detail.blessing) + '</h4>' +
           '<div class="setting-row"><div class="setting-label">总金额</div>' +
@@ -5423,11 +4254,11 @@
 
     if (chat.type === 'ai') {
       if (message.self) {
-        toast('红包已被领取 ' + (packet.claimedCount || 0) + '/' + packet.count);
+        showToast('红包已被领取 ' + (packet.claimedCount || 0) + '/' + packet.count);
         return;
       }
       if (packet.claimed) {
-        toast('这个红包你已经领过啦');
+        showToast('这个红包你已经领过啦');
         return;
       }
       const share = Math.max(0.01, (packet.amount / packet.count) * (0.6 + Math.random() * 1.1));
@@ -5437,12 +4268,12 @@
       chat.messages.push({ id: uid('ai'), type: 'system', time: timeNow(), text: '你领取了 HelloChat AI 的红包' });
       saveLocal();
       refreshMessages();
-      toast('🧧 抢到 ¥' + amount + '，已存入零钱（演示）');
+      showToast('🧧 抢到 ¥' + amount + '，已存入零钱（演示）');
       return;
     }
 
     if (!packet.packetId) {
-      toast('红包信息缺失，请刷新后重试');
+      showToast('红包信息缺失，请刷新后重试');
       return;
     }
     if (message.self) {
@@ -5450,7 +4281,7 @@
       return;
     }
     if (packet.claimed) {
-      toast('你已经领取过该红包');
+      showToast('你已经领取过该红包');
       return;
     }
 
@@ -5462,7 +4293,7 @@
       packet.claimedAmount = Number(claim.amountCents);
       refreshMessages();
       renderListContent();
-      toast(claim.alreadyClaimed
+      showToast(claim.alreadyClaimed
         ? '你已经领取过 ¥' + (Number(claim.amountCents) / 100).toFixed(2)
         : '🧧 抢到 ¥' + (Number(claim.amountCents) / 100).toFixed(2) + '，钱包稍后到账');
       setTimeout(() => refreshWallet().catch(() => {}), 1500);
@@ -5476,20 +4307,20 @@
             packet.claimedAmount = Number(detail.myAmountCents);
             refreshMessages();
             renderListContent();
-            toast('你已经领取过 ¥' + (Number(detail.myAmountCents) / 100).toFixed(2));
+            showToast('你已经领取过 ¥' + (Number(detail.myAmountCents) / 100).toFixed(2));
             return;
           }
           if (detail.status === 'EXPIRED') {
-            toast('红包已过期');
+            showToast('红包已过期');
             return;
           }
           if (Number(detail.remainCount) === 0) {
-            toast('红包已被领完');
+            showToast('红包已被领完');
             return;
           }
         } catch (ignored) { /* fall through */ }
       }
-      toast(e.message || '领取失败');
+      showToast(e.message || '领取失败');
     }
   }
 
@@ -5497,10 +4328,10 @@
   function openCreateGroupModal() {
     const friends = state.contacts.friends;
     if (!friends.length) {
-      toast('先添加好友，再发起群聊');
+      showToast('先添加好友，再发起群聊');
       return;
     }
-    openModal(
+    showModal(
       '<h3>发起群聊</h3>' +
       '<form id="createGroupForm">' +
         '<div class="field"><label>群名称</label><input name="name" placeholder="给群聊起个名字" maxlength="64" required></div>' +
@@ -5523,8 +4354,8 @@
     const name = String(data.get('name') || '').trim();
     const memberIds = data.getAll('member');
     const joinMode = String(data.get('joinMode') || 'FREE');
-    if (!name) { toast('请填写群名称'); return; }
-    if (!memberIds.length) { toast('请至少选择一位成员'); return; }
+    if (!name) { showToast('请填写群名称'); return; }
+    if (!memberIds.length) { showToast('请至少选择一位成员'); return; }
     try {
       const detail = await window.HCApi.request('/groups', {
         method: 'POST', body: { name, memberIds, joinMode }
@@ -5539,7 +4370,7 @@
       } else {
         render();
       }
-      toast('群聊「' + name + '」创建成功');
+      showToast('群聊「' + name + '」创建成功');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5552,7 +4383,7 @@
       chat = state.chats.find((item) => item.serverId === String(conversationId));
     }
     if (chat) openChat(chat.id);
-    else toast('群聊同步失败，请稍后重试');
+    else showToast('群聊同步失败，请稍后重试');
   }
 
   function currentGroupChat() {
@@ -5564,7 +4395,7 @@
     const chat = currentGroupChat();
     if (!chat) return;
     if (chat.myRole !== 'OWNER' && chat.myRole !== 'ADMIN') {
-      toast('需要群主或管理员权限');
+      showToast('需要群主或管理员权限');
       return;
     }
     const value = prompt('修改群公告', chat.notice || '');
@@ -5575,7 +4406,7 @@
       });
       applyGroupDetailToChat(chat, detail);
       renderDetail();
-      toast('群公告已更新');
+      showToast('群公告已更新');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5587,10 +4418,10 @@
     const existing = new Set((chat.members || []).map((member) => String(member.id)));
     const friends = state.contacts.friends.filter((friend) => !existing.has(String(friend.id)));
     if (!friends.length) {
-      toast('没有可邀请的好友');
+      showToast('没有可邀请的好友');
       return;
     }
-    openModal(
+    showModal(
       '<h3>邀请成员 · ' + esc(chat.name) + '</h3>' +
       '<form id="addGroupMembersForm" data-group="' + chat.groupId + '">' +
         '<div class="field"><label>选择好友</label><div class="check-list">' +
@@ -5608,7 +4439,7 @@
     const chat = currentGroupChat();
     const memberIds = new FormData(form).getAll('member');
     if (!chat || !memberIds.length) {
-      toast('请选择要邀请的成员');
+      showToast('请选择要邀请的成员');
       return;
     }
     try {
@@ -5619,7 +4450,7 @@
       closeModal();
       await refreshConversations();
       renderDetail();
-      toast('成员已加入群聊');
+      showToast('成员已加入群聊');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5629,7 +4460,7 @@
     const chat = currentGroupChat();
     if (!chat) return;
     if (chat.myRole === 'OWNER') {
-      toast('请先转让群主后再退群');
+      showToast('请先转让群主后再退群');
       return;
     }
     if (!confirm('确定退出群聊「' + chat.name + '」吗？')) return;
@@ -5638,7 +4469,7 @@
       detailOpen = false;
       await Promise.all([refreshConversations(), refreshContacts()]);
       render();
-      toast('已退出群聊');
+      showToast('已退出群聊');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5657,7 +4488,7 @@
       applyGroupDetailToChat(chat, detail);
       renderDetail();
       renderListContent();
-      toast('群主已转让');
+      showToast('群主已转让');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5673,7 +4504,7 @@
       removeChatLocally(chat.id);
       await Promise.all([refreshConversations(), refreshContacts()]);
       render();
-      toast('群聊已解散');
+      showToast('群聊已解散');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5701,7 +4532,7 @@
         applyGroupDetailToChat(chat, detail);
         renderDetail();
         renderListContent();
-        toast('群头像已更新');
+        showToast('群头像已更新');
       } catch (e) {
         handleLoadError(e);
       }
@@ -5716,7 +4547,7 @@
     if (value === null) return;
     const maxMembers = Number(value);
     if (!Number.isInteger(maxMembers) || maxMembers < 2 || maxMembers > 500) {
-      toast('请输入 2-500 之间的整数');
+      showToast('请输入 2-500 之间的整数');
       return;
     }
     try {
@@ -5725,7 +4556,7 @@
       });
       applyGroupDetailToChat(chat, detail);
       renderDetail();
-      toast('群成员上限已更新');
+      showToast('群成员上限已更新');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5741,7 +4572,7 @@
       applyGroupDetailToChat(chat, detail);
       await refreshConversations();
       renderDetail();
-      toast('已移除成员');
+      showToast('已移除成员');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5756,7 +4587,7 @@
         { method: 'PATCH', body: { role } });
       applyGroupDetailToChat(chat, detail);
       renderDetail();
-      toast(role === 'ADMIN' ? '已设为管理员' : '已取消管理员');
+      showToast(role === 'ADMIN' ? '已设为管理员' : '已取消管理员');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5772,7 +4603,7 @@
       });
       applyGroupDetailToChat(chat, detail);
       renderDetail();
-      toast(next === 'APPROVAL' ? '已开启入群审批' : '已关闭入群审批');
+      showToast(next === 'APPROVAL' ? '已开启入群审批' : '已关闭入群审批');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5789,7 +4620,7 @@
       applyGroupDetailToChat(chat, detail);
       renderDetail();
       render();
-      toast(next ? '已开启全员禁言' : '已关闭全员禁言');
+      showToast(next ? '已开启全员禁言' : '已关闭全员禁言');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5800,7 +4631,7 @@
     if (!chat) return;
     const member = (chat.members || []).find((item) => String(item.id) === String(userId));
     if (!member) return;
-    openModal('<h3>禁言 ' + esc(member.name) + '</h3>' +
+    showModal('<h3>禁言 ' + esc(member.name) + '</h3>' +
       '<div class="field"><label>禁言时长</label><select id="muteDuration">' +
         '<option value="600">10 分钟</option><option value="3600" selected>1 小时</option>' +
         '<option value="86400">1 天</option><option value="604800">7 天</option></select></div>' +
@@ -5819,7 +4650,7 @@
       applyGroupDetailToChat(chat, detail);
       closeModal();
       renderDetail();
-      toast('已禁言该成员');
+      showToast('已禁言该成员');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5833,7 +4664,7 @@
         '/groups/' + chat.groupId + '/members/' + userId + '/mute', { method: 'DELETE' });
       applyGroupDetailToChat(chat, detail);
       renderDetail();
-      toast('已解除禁言');
+      showToast('已解除禁言');
     } catch (e) {
       handleLoadError(e);
     }
@@ -5846,7 +4677,7 @@
       const invite = await window.HCApi.request('/groups/' + chat.groupId + '/invites', {
         method: 'POST', body: { expireHours: 168, maxUses: 100 }
       });
-      openModal('<h3>邀请加入「' + esc(chat.name) + '」</h3>' +
+      showModal('<h3>邀请加入「' + esc(chat.name) + '」</h3>' +
         (invite.qrDataUrl
           ? '<div class="invite-qr"><img src="' + invite.qrDataUrl + '" alt="群邀请二维码"></div>'
           : '') +
@@ -5863,7 +4694,7 @@
   }
 
   function copyInviteLink(url) {
-    const done = () => toast('邀请链接已复制');
+    const done = () => showToast('邀请链接已复制');
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(done).catch(() => {
         const input = $('#groupInviteUrl');
@@ -5896,7 +4727,7 @@
                 '" data-request="' + request.id + '" data-decision="approve">同意</button>' +
               '</div></div>').join('')
         : '<div class="empty" style="padding:20px"><div class="empty-icon">📭</div>暂无待审批申请</div>';
-      openModal('<h3>入群申请</h3>' + rows +
+      showModal('<h3>入群申请</h3>' + rows +
         '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
     } catch (e) {
       handleLoadError(e);
@@ -5914,7 +4745,7 @@
         renderDetail();
       }
       await refreshConversations();
-      toast(decision === 'approve' ? '已通过申请' : '已拒绝申请');
+      showToast(decision === 'approve' ? '已通过申请' : '已拒绝申请');
       await openJoinRequestsModal();
     } catch (e) {
       handleLoadError(e);
@@ -5948,7 +4779,7 @@
         await openGroupByConversation(preview.conversationId);
         return;
       }
-      openModal('<h3>群聊邀请</h3>' +
+      showModal('<h3>群聊邀请</h3>' +
         '<div class="invite-preview">' +
           '<div class="avatar lg" style="background:' + colorFor(preview.groupId) + '">👥</div>' +
           '<div class="detail-name">' + esc(preview.name) + '</div>' +
@@ -5960,7 +4791,7 @@
           (preview.joinMode === 'APPROVAL' ? '申请加入' : '加入群聊') + '</button></div>');
     } catch (e) {
       clearInviteQuery();
-      toast(e.message || '邀请链接无效');
+      showToast(e.message || '邀请链接无效');
     }
   }
 
@@ -5971,12 +4802,12 @@
         { method: 'POST', body: {} });
       closeModal();
       if (result.result === 'PENDING') {
-        toast('入群申请已提交，等待管理员审批');
+        showToast('入群申请已提交，等待管理员审批');
         return;
       }
       await Promise.all([refreshConversations(), refreshContacts()]);
       await openGroupByConversation(result.conversationId);
-      toast('已加入群聊');
+      showToast('已加入群聊');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6010,7 +4841,7 @@
       }
       await refreshContacts();
       render();
-      toast(black ? '已移出黑名单' : '已加入黑名单');
+      showToast(black ? '已移出黑名单' : '已加入黑名单');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6025,7 +4856,7 @@
       if (String(selectedContactId) === String(friendId)) selectedContactId = null;
       await Promise.all([refreshContacts(), refreshConversations()]);
       render();
-      toast('已删除好友');
+      showToast('已删除好友');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6042,7 +4873,7 @@
       });
       await refreshContacts();
       render();
-      toast('备注已更新');
+      showToast('备注已更新');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6057,7 +4888,7 @@
       });
       await refreshContacts();
       render();
-      toast(friend.starred ? '已取消星标' : '已设为星标');
+      showToast(friend.starred ? '已取消星标' : '已设为星标');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6077,7 +4908,7 @@
               '<button type="button" class="btn-soft danger sm" data-action="delete-friend-tag" data-tag="' +
               tag.id + '" data-friend="' + friendId + '">删除</button></div>').join('')
         : '<div class="kb-hint">还没有标签，先创建一个分类。</div>';
-      openModal('<h3>好友分组/标签 · ' + esc(friend.name) + '</h3>' +
+      showModal('<h3>好友分组/标签 · ' + esc(friend.name) + '</h3>' +
         '<form id="friendTagsForm" data-friend="' + friendId + '">' +
           '<div class="check-list">' + tagRows + '</div>' +
           '<div class="modal-actions">' +
@@ -6097,7 +4928,7 @@
     if (value === null) return;
     const name = value.trim();
     if (!name) {
-      toast('标签名称不能为空');
+      showToast('标签名称不能为空');
       return;
     }
     try {
@@ -6114,7 +4945,7 @@
       await window.HCApi.request('/friend-tags/' + tagId, { method: 'DELETE' });
       await refreshContacts();
       await manageFriendTags(friendId);
-      toast('标签已删除');
+      showToast('标签已删除');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6131,7 +4962,7 @@
       closeModal();
       await refreshContacts();
       render();
-      toast('标签已保存');
+      showToast('标签已保存');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6153,7 +4984,7 @@
                 esc(session.sessionId) + '">下线</button>') +
             '</div>').join('')
         : '<div class="empty" style="padding:18px">暂无登录设备</div>';
-      openModal('<h3>登录设备</h3><div class="favorite-list">' + rows + '</div>' +
+      showModal('<h3>登录设备</h3><div class="favorite-list">' + rows + '</div>' +
         '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
     } catch (e) {
       handleLoadError(e);
@@ -6165,7 +4996,7 @@
     try {
       await window.HCApi.request('/auth/sessions/' + encodeURIComponent(sessionId),
         { method: 'DELETE' });
-      toast('设备已下线');
+      showToast('设备已下线');
       await openSessions();
     } catch (e) {
       handleLoadError(e);
@@ -6180,7 +5011,7 @@
       });
       state.me.presenceMode = me.presenceMode || next;
       if (view === 'settings') render();
-      toast(state.me.presenceMode === 'BUSY' ? '已切换为忙碌' : '已切换为在线');
+      showToast(state.me.presenceMode === 'BUSY' ? '已切换为忙碌' : '已切换为在线');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6192,7 +5023,7 @@
       await refreshContacts();
       closeModal();
       render();
-      toast('已添加好友');
+      showToast('已添加好友');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6204,19 +5035,13 @@
       await refreshContacts();
       closeModal();
       render();
-      toast('已拒绝好友申请');
+      showToast('已拒绝好友申请');
     } catch (e) {
       handleLoadError(e);
     }
   }
 
   /* ---------------- 弹窗 ---------------- */
-  function openModal(html) {
-    const root = $('#modalRoot');
-    root.classList.remove('hidden');
-    root.innerHTML = '<div class="modal">' + html + '</div>';
-  }
-
   function closeModal() {
     if (kbPollTimer) {
       clearTimeout(kbPollTimer);
@@ -6229,7 +5054,7 @@
 
   function openRequestsModal() {
     const requests = state.contacts.requests;
-    openModal(
+    showModal(
       '<h3>新的朋友</h3>' +
       (requests.length
         ? requests.map((request) =>
@@ -6246,7 +5071,7 @@
   }
 
   function openAddFriendModal() {
-    openModal(
+    showModal(
       '<h3>添加好友</h3>' +
       '<form id="addFriendForm">' +
         '<div class="field"><label>搜索用户名 / 昵称</label>' +
@@ -6290,7 +5115,7 @@
         button.disabled = true;
         button.textContent = '已发送';
       }
-      toast('好友申请已发送');
+      showToast('好友申请已发送');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6311,7 +5136,7 @@
     listQuery = '';
     render();
     if (nextView === 'ai') {
-      loadAiConversations().catch((e) => handleLoadError(e));
+      aiFeature.loadConversations().catch((e) => handleLoadError(e));
     }
     if (nextView === 'contacts') {
       refreshContacts().then(() => render()).catch(() => {});
@@ -6360,7 +5185,7 @@
     if (!files.length) return;
     const remaining = 9 - momentImageUrls.length;
     if (remaining <= 0) {
-      toast('最多只能上传 9 张图片');
+      showToast('最多只能上传 9 张图片');
       return;
     }
     momentUploading = true;
@@ -6368,11 +5193,11 @@
     try {
       for (const file of files.slice(0, remaining)) {
         if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
-          toast('仅支持 JPG / PNG / WEBP / GIF');
+          showToast('仅支持 JPG / PNG / WEBP / GIF');
           continue;
         }
         if (file.size > 5 * 1024 * 1024) {
-          toast('单张图片不能超过 5MB');
+          showToast('单张图片不能超过 5MB');
           continue;
         }
         const form = new FormData();
@@ -6402,16 +5227,16 @@
   async function publishMoment() {
     const text = momentDraft.trim();
     if (!text && !momentImageUrls.length) {
-      toast('写点什么或添加图片再发布吧');
+      showToast('写点什么或添加图片再发布吧');
       return;
     }
     if (momentUploading) {
-      toast('图片还在上传，请稍候');
+      showToast('图片还在上传，请稍候');
       return;
     }
     const visibility = momentVisibility || 'FRIENDS';
     if (visibility === 'PARTIAL' && !momentAudienceIds.size) {
-      toast('部分可见需要选择至少一位好友');
+      showToast('部分可见需要选择至少一位好友');
       return;
     }
     try {
@@ -6430,7 +5255,7 @@
       momentVisibility = 'FRIENDS';
       await refreshMoments();
       render();
-      toast('已发布到朋友圈');
+      showToast('已发布到朋友圈');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6483,7 +5308,7 @@
                 '" data-decision="DELETE">删除动态</button>' +
             '</div></div>').join('')
         : '<div class="empty" style="padding:18px">暂无待处理举报</div>';
-      openModal('<h3>朋友圈举报审核</h3><div class="favorite-list">' + rows + '</div>' +
+      showModal('<h3>朋友圈举报审核</h3><div class="favorite-list">' + rows + '</div>' +
         '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">关闭</button></div>');
     } catch (e) {
       handleLoadError(e);
@@ -6496,7 +5321,7 @@
       await window.HCApi.request('/moments/reports/' + reportId + '/handle', {
         method: 'POST', body: { action: decision }
       });
-      toast(decision === 'DELETE' ? '动态已删除' : '举报已忽略');
+      showToast(decision === 'DELETE' ? '动态已删除' : '举报已忽略');
       await refreshMoments();
       await openMomentReports();
     } catch (e) {
@@ -6509,16 +5334,16 @@
     if (reason === null) return;
     const text = reason.trim();
     if (!text) {
-      toast('请填写举报原因');
+      showToast('请填写举报原因');
       return;
     }
     try {
       await window.HCApi.request('/moments/' + id + '/report', {
         method: 'POST', body: { reason: text }
       });
-      toast('举报已提交');
+      showToast('举报已提交');
     } catch (e) {
-      toast(e.message || '举报失败');
+      showToast(e.message || '举报失败');
     }
   }
 
@@ -6602,7 +5427,7 @@
     const input = form.querySelector('input[name="content"]');
     const content = input ? input.value.trim() : '';
     if (!content) {
-      toast('请输入评论内容');
+      showToast('请输入评论内容');
       return;
     }
     const body = { content };
@@ -6617,71 +5442,10 @@
       form.reset();
       cancelMomentReply(momentId);
       await refreshMoments();
-      toast(wasReply ? '回复已发布' : '评论已发布');
+      showToast(wasReply ? '回复已发布' : '评论已发布');
     } catch (e) {
       handleLoadError(e);
     }
-  }
-
-  function imageDownloadName(url, blobType) {
-    let name = 'hellochat-image';
-    try {
-      const parsed = new URL(url, window.location.href);
-      const key = parsed.searchParams.get('key') || parsed.pathname;
-      const raw = key.split('/').pop() || '';
-      const safe = raw.replace(/[^\w.\-]/g, '_').replace(/^\.+/, '');
-      if (safe) name = safe;
-    } catch (e) {
-      // 使用默认文件名
-    }
-    if (!/\.[a-z0-9]{2,5}$/i.test(name)) {
-      const subtype = String(blobType || '').split('/')[1] || 'png';
-      const type = subtype.split('+')[0].replace(/[^a-z0-9]/gi, '') || 'png';
-      const ext = type === 'jpeg' ? 'jpg' : type;
-      name += '.' + ext;
-    }
-    return name;
-  }
-
-  async function downloadImage(url) {
-    if (!url) return;
-    try {
-      const response = await fetch(url, { credentials: 'same-origin' });
-      if (!response.ok) throw new Error('download failed');
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = imageDownloadName(url, blob.type);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      toast('图片已开始下载');
-    } catch (e) {
-      // fetch 不可用时交给浏览器按下载属性处理
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = imageDownloadName(url, '');
-      link.rel = 'noopener';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      toast('已开始下载');
-    }
-  }
-
-  function openImagePreview(url) {
-    if (!url) return;
-    openModal(
-      '<h3>图片预览</h3>' +
-      '<div class="image-preview-wrap"><img class="image-preview" src="' + esc(url) + '" alt=""></div>' +
-      '<div class="modal-actions">' +
-        '<button type="button" class="btn-soft" data-action="download-image" data-url="' +
-          esc(url) + '">下载</button>' +
-        '<button type="button" class="btn-soft" data-action="modal-close">关闭</button>' +
-      '</div>'
-    );
   }
 
   async function deleteMomentComment(momentId, commentId) {
@@ -6695,7 +5459,7 @@
       await window.HCApi.request(
         '/moments/' + momentId + '/comments/' + commentId, { method: 'DELETE' });
       await refreshMoments();
-      toast('评论已删除');
+      showToast('评论已删除');
     } catch (e) {
       handleLoadError(e);
     }
@@ -6707,95 +5471,13 @@
       await window.HCApi.request('/moments/' + id, { method: 'DELETE' });
       momentSearchResults = momentSearchResults.filter((item) => String(item.id) !== String(id));
       await refreshMoments();
-      toast('已删除');
+      showToast('已删除');
     } catch (e) {
       handleLoadError(e);
     }
   }
 
-  /* ---------------- 通话（演示） ---------------- */
-  function clearCallTimers() {
-    if (callTimer) { clearInterval(callTimer); callTimer = null; }
-    if (callTimeout) { clearTimeout(callTimeout); callTimeout = null; }
-  }
-
-  function openCall(mode, target) {
-    if (!target) return;
-    const root = $('#callRoot');
-    clearCallTimers();
-    root.classList.remove('hidden');
-    root.innerHTML =
-      '<div class="call-card">' +
-        '<div class="call-avatar">' + avatarHtml(target, 'lg') + '</div>' +
-        '<div class="call-name">' + esc(target.name) + '</div>' +
-        '<div class="call-status" id="callStatus">正在呼叫…</div>' +
-        '<div class="call-badge">' + (mode === 'video' ? '视频通话' : '语音通话') + ' · 原型演示</div>' +
-        '<div class="call-actions">' +
-          '<button class="call-btn" title="静音">🔇</button>' +
-          '<button class="call-btn hangup" data-action="hangup" title="挂断">📞</button>' +
-          '<button class="call-btn" title="摄像头">🎥</button>' +
-        '</div>' +
-      '</div>';
-    callTimeout = setTimeout(() => {
-      let seconds = 0;
-      const status = $('#callStatus');
-      if (!status) return;
-      status.textContent = '通话中 00:00';
-      callTimer = setInterval(() => {
-        seconds += 1;
-        const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
-        const ss = String(seconds % 60).padStart(2, '0');
-        const element = $('#callStatus');
-        if (element) element.textContent = '通话中 ' + mm + ':' + ss;
-      }, 1000);
-    }, 2200);
-  }
-
-  function closeCall() {
-    clearCallTimers();
-    const root = $('#callRoot');
-    if (!root) return;
-    root.classList.add('hidden');
-    root.innerHTML = '';
-  }
-
-  /* ---------------- 表情 ---------------- */
-  function showEmojiPop() {
-    const pop = $('#emojiPop');
-    pop.classList.remove('hidden');
-    pop.innerHTML = '<div class="emoji-grid">' + EMOJIS.map((emoji) =>
-      '<button class="emoji-cell" data-action="insert-emoji" data-emoji="' + emoji + '">' + emoji + '</button>').join('') + '</div>';
-  }
-
-  function hideEmojiPop() {
-    $('#emojiPop').classList.add('hidden');
-  }
-
-  function insertEmoji(emoji) {
-    const input = $('#msgInput');
-    if (!input) return;
-    const start = input.selectionStart == null ? input.value.length : input.selectionStart;
-    const end = input.selectionEnd == null ? input.value.length : input.selectionEnd;
-    input.value = input.value.slice(0, start) + emoji + input.value.slice(end);
-    input.focus();
-    input.selectionStart = input.selectionEnd = start + emoji.length;
-    emojiOpen = false;
-    hideEmojiPop();
-  }
-
   /* ---------------- Toast ---------------- */
-  function toast(message) {
-    const root = $('#toastRoot');
-    const element = document.createElement('div');
-    element.className = 'toast';
-    element.textContent = message;
-    root.appendChild(element);
-    setTimeout(() => {
-      element.classList.add('out');
-      setTimeout(() => element.remove(), 280);
-    }, 2300);
-  }
-
   /* ---------------- 事件处理 ---------------- */
   function handleClick(event) {
     const target = event.target;
@@ -6818,10 +5500,7 @@
         return;
       }
     }
-    if (emojiOpen && !target.closest('#emojiPop') && !target.closest('[data-action="tool-emoji"]')) {
-      emojiOpen = false;
-      hideEmojiPop();
-    }
+    emojiFeature.closeOnOutside(target);
 
     const element = target.closest('[data-action]');
     if (!element) return;
@@ -6858,11 +5537,10 @@
         sendCurrentMessage();
         break;
       case 'tool-emoji':
-        emojiOpen = !emojiOpen;
-        if (emojiOpen) showEmojiPop(); else hideEmojiPop();
+        emojiFeature.toggle();
         break;
       case 'insert-emoji':
-        insertEmoji(element.dataset.emoji);
+        emojiFeature.insert(element.dataset.emoji);
         break;
       case 'send-image':
         sendImage();
@@ -6949,19 +5627,19 @@
         break;
       case 'call': {
         const chat = activeChat();
-        if (chat) openCall(element.dataset.mode, chat);
+        if (chat) callFeature.open(element.dataset.mode, chat);
         break;
       }
       case 'call-friend': {
         const friend = state.contacts.friends.find((item) => String(item.id) === String(element.dataset.friend));
-        if (friend) openCall(element.dataset.mode, friend);
+        if (friend) callFeature.open(element.dataset.mode, friend);
         break;
       }
       case 'hangup':
-        closeCall();
+        callFeature.close();
         break;
       case 'list-action':
-        if (view === 'ai') newAiConversation();
+        if (view === 'ai') aiFeature.newConversation();
         else if (view === 'contacts') openAddFriendModal();
         else openCreateGroupModal();
         break;
@@ -7149,10 +5827,10 @@
         openKbManager();
         break;
       case 'open-kb-scope':
-        openKbScopePicker();
+        aiFeature.openScopePicker();
         break;
       case 'reset-kb-scope':
-        resetAiScope();
+        aiFeature.resetScope();
         break;
       case 'open-knowledge':
         closeModal();
@@ -7164,40 +5842,40 @@
         render();
         break;
       case 'open-ai-settings':
-        openAiSettings();
+        aiFeature.openSettings();
         break;
       case 'open-ai-conversation':
-        openAiConversation(element.dataset.conv).catch((e) => handleLoadError(e));
+        aiFeature.openConversation(element.dataset.conv).catch((e) => handleLoadError(e));
         break;
       case 'new-ai-conversation':
-        newAiConversation();
+        aiFeature.newConversation();
         break;
       case 'ai-conv-menu':
-        openAiConversationMenu(element.dataset.conv);
+        aiFeature.openConversationMenu(element.dataset.conv);
         break;
       case 'rename-ai-conversation':
-        renameAiConversation(element.dataset.conv);
+        aiFeature.renameConversation(element.dataset.conv);
         break;
       case 'delete-ai-conversation':
-        deleteAiConversation(element.dataset.conv);
+        aiFeature.deleteConversation(element.dataset.conv);
         break;
       case 'ai-back-to-list':
-        aiBackToList();
+        aiFeature.backToList();
         break;
       case 'send-ai':
-        sendAiMessageView();
+        aiFeature.send();
         break;
       case 'stop-ai':
-        stopAiGeneration();
+        aiFeature.stop();
         break;
       case 'load-older-ai':
-        loadEarlierAiMessages();
+        aiFeature.loadEarlier();
         break;
       case 'ai-feedback':
-        setAiFeedback(element.dataset.messageId, element.dataset.feedback);
+        aiFeature.feedback(element.dataset.messageId, element.dataset.feedback);
         break;
       case 'ai-regenerate':
-        regenerateAiAnswer();
+        aiFeature.regenerate();
         break;
       case 'toggle-citation': {
         const citation = element.closest('.ai-citation');
@@ -7205,13 +5883,13 @@
         break;
       }
       case 'ai-suggestion':
-        aiSuggestion(element.dataset.prompt || '');
+        aiFeature.suggestion(element.dataset.prompt || '');
         break;
       case 'export-ai-chat':
-        exportAiChat();
+        aiFeature.exportChat();
         break;
       case 'clear-ai-chat':
-        clearAiChat();
+        aiFeature.clearChat();
         break;
       case 'open-kb':
         if (view === 'knowledge') {
@@ -7277,7 +5955,7 @@
       case 'reconnect':
         if (WsClientExists()) {
           wsClient.reconnect();
-          toast('正在重新连接…');
+          showToast('正在重新连接…');
         } else {
           connectWs();
         }
@@ -7305,7 +5983,7 @@
     if (name === null) return;
     const nickname = name.trim();
     if (!nickname) {
-      toast('昵称不能为空');
+      showToast('昵称不能为空');
       return;
     }
     try {
@@ -7315,7 +5993,7 @@
       server.me = me;
       applyMe(me);
       render();
-      toast('昵称已更新');
+      showToast('昵称已更新');
     } catch (e) {
       handleLoadError(e);
     }
@@ -7328,7 +6006,7 @@
     saveLocal();
     state.me.emoji = local.meEmoji;
     render();
-    toast('头像已更新（本地）');
+    showToast('头像已更新（本地）');
   }
 
   async function resetDemo() {
@@ -7343,7 +6021,7 @@
     state.settings.notifications = true;
     await refreshConversations().catch(() => {});
     render();
-    toast('本地演示数据已重置');
+    showToast('本地演示数据已重置');
   }
 
   function setLoginMode(mode) {
@@ -7409,7 +6087,7 @@
       return;
     }
     if (form.id === 'kbScopeForm') {
-      saveAiScope(form);
+      aiFeature.saveScope(form);
       return;
     }
     if (form.id === 'kbMoveDocForm') {
@@ -7480,15 +6158,32 @@
     if (event.target && event.target.id === 'aiInput') {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
-        sendAiMessageView();
+        aiFeature.send();
       }
     }
     if (event.key === 'Escape') {
       if (!$('#modalRoot').classList.contains('hidden')) closeModal();
       else if (messageSelection.active) resetMessageSelection();
-      if (!$('#callRoot').classList.contains('hidden')) closeCall();
+      if (callFeature.isOpen()) callFeature.close();
     }
   }
+
+  const aiFeature = createAiFeature({
+    render,
+    renderMain,
+    renderListContent,
+    handleLoadError,
+    closeModal,
+    isActiveView: () => view === 'ai',
+    setMobileContentOpen: (open) => { mobileContentOpen = open; },
+    getListQuery: () => listQuery,
+    enterNewConversationView: () => {
+      view = 'ai';
+      mobileContentOpen = true;
+      listQuery = '';
+    },
+    getMe: () => state.me
+  });
 
   /* ---------------- 初始化 ---------------- */
   document.addEventListener('click', handleClick);
