@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import { useAuthStore } from '@/features/auth/stores/auth'
 import { useRealtimeStore } from '@/features/realtime/store'
 import { useNotificationStore } from '@/features/notifications/store'
 import NotificationPanel from '@/features/notifications/components/NotificationPanel.vue'
+import JoinGroupDialog from '@/features/groups/JoinGroupDialog.vue'
+import { useChatStore } from '@/features/chat/stores/chat'
 
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
 const notifications = useNotificationStore()
 const notificationsOpen = ref(false)
+const inviteCode = ref('')
+const chat = useChatStore()
 const router = useRouter()
 const route = useRoute()
 const theme = ref<'light' | 'dark'>('light')
@@ -58,8 +62,23 @@ onMounted(() => {
   if (!auth.profile) auth.fetchProfile().catch(() => null)
   notifications.refreshUnread().catch(() => null)
   realtime.connect()
+  readInviteCode()
   window.addEventListener('hellochat:auth-lost', onAuthLost)
 })
+
+function readInviteCode() {
+  const value = route.query.join
+  inviteCode.value = typeof value === 'string' ? value : ''
+}
+
+async function joinedGroup(conversationId: string) {
+  inviteCode.value = ''
+  await router.replace({ name: 'chats' })
+  await chat.loadConversations()
+  if (conversationId) await chat.openConversation(conversationId)
+}
+
+watch(() => route.query.join, readInviteCode)
 
 async function onAuthLost() {
   realtime.disconnect()
@@ -103,5 +122,7 @@ onBeforeUnmount(() => {
 
     <RouterView />
     <NotificationPanel v-if="notificationsOpen" @close="notificationsOpen = false" />
+    <JoinGroupDialog v-if="inviteCode" :code="inviteCode"
+                     @close="inviteCode = ''" @joined="joinedGroup" />
   </div>
 </template>

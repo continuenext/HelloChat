@@ -103,9 +103,34 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     await loadTrees(true)
   }
 
+  async function renameKb(name: string) {
+    if (!activeKbId.value) return
+    await kbApi.updateKb(activeKbId.value, name)
+    await loadTrees()
+  }
+
+  async function deleteKb() {
+    if (!activeKbId.value) return
+    await kbApi.deleteKb(activeKbId.value)
+    activeKbId.value = ''
+    await loadTrees(true)
+  }
+
+  async function renameFolder(folderId: string, name: string) {
+    if (!activeKbId.value) return
+    await kbApi.renameFolder(activeKbId.value, folderId, name)
+    await loadTrees()
+  }
+
+  async function deleteFolder(folderId: string) {
+    if (!activeKbId.value) return
+    await kbApi.deleteFolder(activeKbId.value, folderId)
+    await loadTrees()
+  }
+
   return {
     trees, activeKbId, documents, loading, docsLoading, uploading, error,
     activeTree, loadTrees, selectKb, loadDocuments, createFolder, upload,
-    removeDocument, reindex, createKb
+    removeDocument, reindex, createKb, renameKb, deleteKb, renameFolder, deleteFolder
   }
 })

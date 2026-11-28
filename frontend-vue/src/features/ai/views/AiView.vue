@@ -175,7 +175,7 @@ onMounted(async () => {
             <AppIcon name="send" />
           </button>
         </div>
-        <div class="ai-composer-hint">AI 回答仅供参考 · 知识库范围可在旧版知识库页面管理</div>
+        <div class="ai-composer-hint">AI 回答仅供参考 · 可在上方范围按钮中调整知识库</div>
       </div>
     </main>
     <ScopePicker v-if="scopePickerOpen && ai.activeId" :session-id="ai.activeId" :current="ai.scope"

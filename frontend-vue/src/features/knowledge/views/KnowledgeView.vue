@@ -84,6 +84,47 @@ async function createFolder() {
   }
 }
 
+async function renameKb() {
+  if (!activeKb.value) return
+  const name = window.prompt('重命名知识库', activeKb.value.kbName)
+  if (!name || !name.trim()) return
+  try {
+    await kb.renameKb(name.trim())
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '重命名失败')
+  }
+}
+
+async function deleteKb() {
+  if (!activeKb.value || !window.confirm(`删除知识库「${activeKb.value.kbName}」？其中的文档也会删除。`)) return
+  try {
+    await kb.deleteKb()
+    selectedFolderId.value = ''
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '删除失败')
+  }
+}
+
+async function renameFolder(folder: KbFolder) {
+  const name = window.prompt('重命名文件夹', folder.name)
+  if (!name || !name.trim()) return
+  try {
+    await kb.renameFolder(folder.id, name.trim())
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '重命名失败')
+  }
+}
+
+async function deleteFolder(folder: KbFolder) {
+  if (!window.confirm(`删除文件夹「${folder.name}」？`)) return
+  try {
+    await kb.deleteFolder(folder.id)
+    if (selectedFolderId.value === folder.id) selectedFolderId.value = ''
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '删除失败')
+  }
+}
+
 async function createKb() {
   const name = window.prompt('新建知识库', '我的知识库')
   if (!name || !name.trim()) return
@@ -158,7 +199,11 @@ onBeforeUnmount(() => {
     <aside class="kb-sidebar">
       <header class="kb-side-head">
         <div><h1>知识库</h1><p>文件夹 · 文档 · 向量索引</p></div>
-        <button class="btn-soft" title="新建知识库" @click="createKb">＋</button>
+        <div class="kb-head-actions">
+          <button v-if="activeKb" class="btn-soft sm" title="重命名知识库" @click="renameKb">✎</button>
+          <button v-if="activeKb" class="btn-soft sm danger" title="删除知识库" @click="deleteKb">×</button>
+          <button class="btn-soft" title="新建知识库" @click="createKb">＋</button>
+        </div>
       </header>
       <div class="kb-list">
         <button v-for="tree in kb.trees" :key="tree.kbId" class="kb-list-row"
@@ -180,7 +225,8 @@ onBeforeUnmount(() => {
           <span class="kb-folder-count">{{ kb.documents.length }}</span>
         </button>
         <KbFolderNode v-for="folder in activeKb.folders" :key="folder.id" :node="folder"
-                      :selected-id="selectedFolderId" @select="selectFolder" />
+                      :selected-id="selectedFolderId" @select="selectFolder"
+                      @rename="renameFolder" @delete="deleteFolder" />
       </div>
     </aside>
 
@@ -244,6 +290,7 @@ onBeforeUnmount(() => {
 .kb-sidebar { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-width: 0; }
 .kb-side-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 16px 10px; }
 .kb-side-head h1 { margin: 0; font-size: 17px; }
+.kb-head-actions { display: flex; align-items: center; gap: 3px; }
 .kb-side-head p { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
 .kb-list { padding: 0 8px 8px; border-bottom: 1px solid var(--line); }
 .kb-list-row { width: 100%; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--text); padding: 9px 8px; border-radius: 9px; cursor: pointer; text-align: left; }

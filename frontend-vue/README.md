@@ -24,14 +24,14 @@ src/
 
 ## 部署
 
-默认构建 base 为 `/hellochat-next/`，与旧前端 `/hellochat/` 并存：
+默认构建 base 为 `/hellochat/`；旧前端保留在 `/hellochat-legacy/` 可回退：
 
 ```bash
-VITE_BASE_PATH=/hellochat-next/ npm run build
-cp -a dist/. /data/apps/hellochat-next/
+npm run build
+cp -a dist/. /data/apps/hellochat/
 ```
 
-最终切换时把 base 改为 `/hellochat/`，并更新 Nginx 的 `/hellochat/` 目录。
+Nginx `/hellochat/` 指向 `/data/apps/hellochat`，`/hellochat-legacy/` 指向旧版目录。
 
 ## 迁移状态
 

@@ -37,6 +37,26 @@ export function reindexDocument(kbId: string, documentId: string) {
   })
 }
 
+export function updateKb(kbId: string, name: string) {
+  return request(`/ai/kbs/${encodeURIComponent(kbId)}`, { method: 'PATCH', body: { name } })
+}
+
+export function deleteKb(kbId: string) {
+  return request<void>(`/ai/kbs/${encodeURIComponent(kbId)}`, { method: 'DELETE' })
+}
+
+export function renameFolder(kbId: string, folderId: string, name: string) {
+  return request(`/ai/kbs/${encodeURIComponent(kbId)}/folders/${encodeURIComponent(folderId)}`, {
+    method: 'PATCH', body: { name }
+  })
+}
+
+export function deleteFolder(kbId: string, folderId: string) {
+  return request<void>(`/ai/kbs/${encodeURIComponent(kbId)}/folders/${encodeURIComponent(folderId)}`, {
+    method: 'DELETE'
+  })
+}
+
 export function createKb(name: string) {
   return request('/ai/kbs', { method: 'POST', body: { name, scope: 'PERSONAL' } })
 }
