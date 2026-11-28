@@ -5,6 +5,7 @@ import { useAuthStore } from '@/features/auth/stores/auth'
 import { useRealtimeStore } from '@/features/realtime/store'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { ChatMessage } from '@/features/chat/types'
+import { claimRedPacket, createRedPacket, redPacketDetail, type RedPacketDetail, type RedPacketMessage } from '@/features/chat/redpacket'
 
 const chat = useChatStore()
 const auth = useAuthStore()
@@ -12,6 +13,14 @@ const realtime = useRealtimeStore()
 const search = ref('')
 const draft = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
+const imageInput = ref<HTMLInputElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const previewImage = ref('')
+const redPacketOpen = ref(false)
+const redPacketBusy = ref(false)
+const redPacketDetailData = ref<RedPacketDetail | null>(null)
+const redPacketCreateOpen = ref(false)
+const redPacketForm = ref({ amount: '8.88', count: 5, blessing: '恭喜发财，大吉大利', type: 'LUCKY' })
 const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
@@ -40,6 +49,47 @@ function isSelf(message: ChatMessage) {
   return message.senderId === 'me' || String(message.senderId) === String(auth.profile?.id)
 }
 
+interface ChatAttachment {
+  url?: string
+  fileName?: string
+  sizeBytes?: number
+  contentType?: string
+}
+
+function attachment(message: ChatMessage): ChatAttachment | null {
+  if (message.type !== 'IMAGE' && message.type !== 'FILE') return null
+  try {
+    return JSON.parse(message.content) as ChatAttachment
+  } catch {
+    return null
+  }
+}
+
+function redPacket(message: ChatMessage): RedPacketMessage | null {
+  if (message.type !== 'REDPACKET') return null
+  try {
+    return JSON.parse(message.content) as RedPacketMessage
+  } catch {
+    return null
+  }
+}
+
+function yuan(cents?: number) {
+  return `¥${((cents || 0) / 100).toFixed(2)}`
+}
+
+function absoluteUrl(url?: string) {
+  if (!url) return ''
+  return new URL(url, window.location.origin).href
+}
+
+function sizeLabel(bytes?: number) {
+  if (!bytes) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
 function messageText(message: ChatMessage) {
   if (message.recalled) return '消息已撤回'
   if (message.type === 'IMAGE') return '[图片]'
@@ -66,6 +116,88 @@ function onConversation(item: typeof chat.conversations[number]) {
   mobileChatOpen.value = true
   if (String(item.conversationId) !== String(chat.activeId)) {
     chat.openConversation(String(item.conversationId)).then(scrollToBottom)
+  }
+}
+
+async function chooseAttachment(event: Event, kind: 'IMAGE' | 'FILE') {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    await chat.sendAttachment(file, kind)
+    scrollToBottom()
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '发送失败')
+  }
+}
+
+async function openRedPacket(message: ChatMessage) {
+  const packet = redPacket(message)
+  if (!packet?.packetId) return
+  redPacketOpen.value = true
+  redPacketBusy.value = true
+  redPacketDetailData.value = null
+  try {
+    redPacketDetailData.value = await redPacketDetail(packet.packetId)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '加载红包失败')
+  } finally {
+    redPacketBusy.value = false
+  }
+}
+
+async function claimRedPacketNow() {
+  const packet = redPacketDetailData.value
+  if (!packet || redPacketBusy.value) return
+  redPacketBusy.value = true
+  try {
+    const result = await claimRedPacket(packet.id)
+    redPacketDetailData.value = await redPacketDetail(packet.id)
+    window.alert(result.alreadyClaimed ? '你已经领过这个红包了' : `领取成功：${yuan(result.amountCents)}`)
+    await chat.openConversation(chat.activeId)
+    scrollToBottom()
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '领取失败')
+  } finally {
+    redPacketBusy.value = false
+  }
+}
+
+function openRedPacketCreate() {
+  const single = String(chat.activeConversation?.type || '').toUpperCase() !== 'GROUP'
+  redPacketForm.value = {
+    amount: '8.88',
+    count: single ? 1 : 5,
+    blessing: '恭喜发财，大吉大利',
+    type: single ? 'NORMAL' : 'LUCKY'
+  }
+  redPacketCreateOpen.value = true
+}
+
+async function submitRedPacket() {
+  if (!chat.activeId || redPacketBusy.value) return
+  const amount = Math.round(Number(redPacketForm.value.amount) * 100)
+  const count = Math.floor(Number(redPacketForm.value.count))
+  if (!(amount >= 1) || !(count >= 1)) {
+    window.alert('金额或个数不合法')
+    return
+  }
+  redPacketBusy.value = true
+  try {
+    await createRedPacket(chat.activeId, {
+      type: redPacketForm.value.type,
+      totalAmountCents: amount,
+      count,
+      blessing: redPacketForm.value.blessing.trim() || '恭喜发财，大吉大利'
+    })
+    redPacketCreateOpen.value = false
+    await chat.openConversation(chat.activeId)
+    scrollToBottom()
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '发红包失败')
+  } finally {
+    redPacketBusy.value = false
   }
 }
 
@@ -142,7 +274,32 @@ onMounted(async () => {
           </button>
           <div v-for="message in chat.messages" :key="message.id" class="msg-row" :class="{ self: isSelf(message) }">
             <div class="bubble-wrap">
-              <div class="bubble" :class="{ recalled: message.recalled }">{{ messageText(message) }}</div>
+              <div v-if="message.recalled" class="bubble recalled">消息已撤回</div>
+              <div v-else-if="message.type === 'IMAGE' && attachment(message)" class="bubble bare">
+                <button type="button" class="chat-image" @click="previewImage = absoluteUrl(attachment(message)?.url)">
+                  <img :src="absoluteUrl(attachment(message)?.url)" alt="图片" loading="lazy">
+                </button>
+              </div>
+              <div v-else-if="message.type === 'REDPACKET' && redPacket(message)" class="bubble bare">
+                <button type="button" class="redpacket-card" @click="openRedPacket(message)">
+                  <span class="redpacket-icon">🧧</span>
+                  <span>
+                    <span class="redpacket-blessing">{{ redPacket(message)?.blessing || '恭喜发财，大吉大利' }}</span>
+                    <span class="redpacket-hint">点击领取红包</span>
+                  </span>
+                </button>
+              </div>
+              <div v-else-if="message.type === 'FILE' && attachment(message)" class="bubble bare">
+                <a class="chat-file" :href="absoluteUrl(attachment(message)?.url)"
+                   :download="attachment(message)?.fileName || true">
+                  <span class="file-ic">▤</span>
+                  <span>
+                    <span class="chat-file-name">{{ attachment(message)?.fileName || '文件' }}</span>
+                    <span class="chat-file-size">{{ sizeLabel(attachment(message)?.sizeBytes) }}</span>
+                  </span>
+                </a>
+              </div>
+              <div v-else class="bubble">{{ messageText(message) }}</div>
               <span class="meta">{{ formatTime(message.createdAt) }}</span>
             </div>
           </div>
@@ -150,6 +307,15 @@ onMounted(async () => {
         </div>
 
         <div class="composer">
+          <div class="composer-tools">
+            <button class="tool-btn" title="发送图片" :disabled="chat.uploading" @click="imageInput?.click()">🖼️</button>
+            <button class="tool-btn" title="发送文件" :disabled="chat.uploading" @click="fileInput?.click()">📎</button>
+            <button class="tool-btn" title="发红包" :disabled="chat.uploading" @click="openRedPacketCreate">🧧</button>
+            <input ref="imageInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp,image/gif"
+                   @change="chooseAttachment($event, 'IMAGE')">
+            <input ref="fileInput" class="hidden" type="file" @change="chooseAttachment($event, 'FILE')">
+            <span v-if="chat.uploading" class="composer-hint">上传中…</span>
+          </div>
           <div class="composer-box">
             <textarea v-model="draft" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送"
                       @keydown.enter.exact.prevent="send" />
@@ -160,6 +326,58 @@ onMounted(async () => {
         </div>
       </div>
     </main>
+    <div v-if="redPacketCreateOpen" class="rp-overlay" @click.self="redPacketCreateOpen = false">
+      <div class="rp-modal">
+        <h3>发红包</h3>
+        <label>总金额（元）<input v-model="redPacketForm.amount" type="number" min="0.01" step="0.01"></label>
+        <label>个数<input v-model.number="redPacketForm.count" type="number" min="1" max="100"
+                       :disabled="String(chat.activeConversation?.type || '').toUpperCase() !== 'GROUP'"></label>
+        <label v-if="String(chat.activeConversation?.type || '').toUpperCase() === 'GROUP'">类型
+          <select v-model="redPacketForm.type">
+            <option value="LUCKY">拼手气红包</option>
+            <option value="NORMAL">普通红包</option>
+          </select>
+        </label>
+        <label>祝福语<input v-model="redPacketForm.blessing" maxlength="64"></label>
+        <div class="rp-actions">
+          <button class="btn-soft" @click="redPacketCreateOpen = false">取消</button>
+          <button class="btn-primary" :disabled="redPacketBusy" @click="submitRedPacket">
+            {{ redPacketBusy ? '发送中…' : '塞钱进红包' }}
+          </button>
+        </div>
+      </div>
+    </div>
+    <div v-if="redPacketOpen" class="rp-overlay" @click.self="redPacketOpen = false">
+      <div class="rp-modal rp-detail">
+        <button class="rp-close" @click="redPacketOpen = false">×</button>
+        <div class="rp-icon">🧧</div>
+        <h3>{{ redPacketDetailData?.blessing || '恭喜发财，大吉大利' }}</h3>
+        <template v-if="redPacketDetailData">
+          <p class="rp-summary">
+            {{ yuan(redPacketDetailData.totalAmountCents) }} · {{ redPacketDetailData.totalCount }} 个 ·
+            {{ redPacketDetailData.status === 'ACTIVE' ? '进行中' : (redPacketDetailData.status === 'EMPTY' ? '已领完' : '已结束') }}
+          </p>
+          <p v-if="redPacketDetailData.claimedByMe" class="rp-claimed">
+            你已领取 {{ yuan(redPacketDetailData.myAmountCents) }}
+          </p>
+          <button v-else-if="redPacketDetailData.status === 'ACTIVE' && !redPacketBusy"
+                  class="btn-primary rp-claim" @click="claimRedPacketNow">开红包</button>
+          <p v-else-if="redPacketBusy" class="rp-summary">加载中…</p>
+          <p v-else class="rp-summary">红包已领完或已过期</p>
+          <div v-if="redPacketDetailData.records.length" class="rp-records">
+            <div v-for="record in redPacketDetailData.records" :key="record.userId + record.claimedAt">
+              <span>{{ record.nickname || record.userId }}</span>
+              <strong>{{ yuan(record.amountCents) }}</strong>
+            </div>
+          </div>
+        </template>
+        <p v-else class="rp-summary">加载中…</p>
+      </div>
+    </div>
+    <div v-if="previewImage" class="image-preview" @click="previewImage = ''">
+      <img :src="previewImage" alt="预览">
+      <button type="button" @click.stop="previewImage = ''">×</button>
+    </div>
   </section>
 </template>
 
@@ -196,4 +414,43 @@ onMounted(async () => {
 .chat-view { height: 100%; display: flex; flex-direction: column; min-width: 0; }
 .chat-view .messages { flex: 1; overflow-y: auto; }
 .chat-view .composer { flex: none; }
+.chat-image { padding: 0; border: 0; background: transparent; cursor: zoom-in; display: block; }
+.chat-image img { max-width: min(320px, 60vw); max-height: 260px; border-radius: 12px; display: block; }
+.chat-file {
+  display: flex; align-items: center; gap: 10px; min-width: 200px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--text); text-decoration: none;
+}
+.chat-file .file-ic { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--panel-2); color: var(--primary); }
+.chat-file span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.chat-file-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-file-size { font-size: 10px; color: var(--muted); }
+.redpacket-card {
+  display: flex; align-items: center; gap: 10px; width: 230px;
+  border: 0; border-radius: 12px; padding: 12px 14px; cursor: pointer; text-align: left;
+  color: #fff; background: linear-gradient(135deg, #ef5a4f, #d92f3d);
+  box-shadow: 0 8px 20px rgba(217, 47, 61, .24);
+}
+.redpacket-icon { font-size: 28px; }
+.redpacket-card span:last-child { display: flex; flex-direction: column; gap: 3px; }
+.redpacket-blessing { font-size: 13px; font-weight: 600; }
+.redpacket-hint { font-size: 10px; opacity: .8; }
+.rp-overlay { position: fixed; inset: 0; z-index: 120; background: rgba(8,12,20,.55); display: grid; place-items: center; padding: 20px; }
+.rp-modal { width: min(360px, 92vw); background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 22px; box-shadow: var(--shadow-lg); position: relative; }
+.rp-modal h3 { margin: 0 0 14px; text-align: center; }
+.rp-modal label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.rp-modal input, .rp-modal select { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); color: var(--text); font-size: 13px; }
+.rp-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.rp-close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; color: var(--muted); font-size: 22px; cursor: pointer; }
+.rp-detail { text-align: center; }
+.rp-icon { font-size: 42px; }
+.rp-summary { color: var(--muted); font-size: 12px; }
+.rp-claimed { color: var(--primary); font-size: 13px; font-weight: 600; }
+.rp-claim { width: 100%; margin-top: 8px; }
+.rp-records { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.rp-records div { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.rp-records strong { color: var(--text); }
+.image-preview { position: fixed; inset: 0; z-index: 120; background: rgba(8,12,20,.84); display: grid; place-items: center; padding: 24px; }
+.image-preview img { max-width: 92vw; max-height: 86vh; border-radius: 12px; }
+.image-preview button { position: fixed; top: 18px; right: 22px; width: 38px; height: 38px; border: 0; border-radius: 50%; background: rgba(255,255,255,.16); color: #fff; font-size: 22px; cursor: pointer; }
 </style>

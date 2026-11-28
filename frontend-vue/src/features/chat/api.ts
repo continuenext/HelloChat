@@ -11,10 +11,25 @@ export function history(conversationId: string, beforeSeq?: number, limit = 30) 
   return request<HistoryResponse>(`/conversations/${encodeURIComponent(conversationId)}/messages?${query}`)
 }
 
-export function sendText(conversationId: string, content: string, clientMsgId: string) {
+export function sendMessage(conversationId: string, clientMsgId: string,
+                            contentType: string, content: string) {
   return request<ChatMessage>(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: 'POST',
-    body: { clientMsgId, contentType: 'TEXT', content }
+    body: { clientMsgId, contentType, content }
+  })
+}
+
+export function sendText(conversationId: string, content: string, clientMsgId: string) {
+  return sendMessage(conversationId, clientMsgId, 'TEXT', content)
+}
+
+export function uploadAttachment(file: File, kind: 'IMAGE' | 'FILE') {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('purpose', kind === 'IMAGE' ? 'CHAT_IMAGE' : 'CHAT_FILE')
+  return request<{ url: string; objectKey: string; contentType: string; sizeBytes: number }>('/files/upload', {
+    method: 'POST',
+    body: form
   })
 }
 

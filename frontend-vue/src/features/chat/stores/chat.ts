@@ -14,6 +14,7 @@ export const useChatStore = defineStore('chat', () => {
   const loading = ref(false)
   const messagesLoading = ref(false)
   const sending = ref(false)
+  const uploading = ref(false)
   const error = ref('')
 
   const activeConversation = computed(() =>
@@ -130,6 +131,50 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function sendAttachment(file: File, kind: 'IMAGE' | 'FILE') {
+    if (!activeId.value || sending.value) return
+    if (kind === 'IMAGE' && !file.type.startsWith('image/')) throw new Error('请选择图片文件')
+    if (kind === 'IMAGE' && file.size > 5 * 1024 * 1024) throw new Error('图片不能超过 5MB')
+    if (kind === 'FILE' && file.size > 20 * 1024 * 1024) throw new Error('文件不能超过 20MB')
+    uploading.value = true
+    sending.value = true
+    const tempId = clientId()
+    try {
+      const uploaded = await chatApi.uploadAttachment(file, kind)
+      const content = JSON.stringify({
+        url: uploaded.url,
+        objectKey: uploaded.objectKey,
+        fileName: file.name,
+        sizeBytes: uploaded.sizeBytes,
+        contentType: uploaded.contentType
+      })
+      const optimistic: ChatMessage = {
+        id: tempId,
+        conversationId: activeId.value,
+        seq: Number.MAX_SAFE_INTEGER,
+        senderId: 'me',
+        type: kind,
+        content,
+        clientMsgId: tempId,
+        createdAt: new Date().toISOString()
+      }
+      messages.value = messages.value.concat(optimistic)
+      const saved = await chatApi.sendMessage(activeId.value, tempId, kind, content)
+      const index = messages.value.findIndex((item) => item.clientMsgId === tempId)
+      if (index >= 0) messages.value[index] = saved
+      const current = activeConversation.value
+      if (current) {
+        current.lastMessage = saved
+        current.lastSeq = Math.max(current.lastSeq || 0, saved.seq || 0)
+        current.updatedAt = saved.createdAt
+      }
+      await markActiveRead()
+    } finally {
+      uploading.value = false
+      sending.value = false
+    }
+  }
+
   async function markActiveRead() {
     if (!activeId.value) return
     const last = messages.value[messages.value.length - 1]
@@ -150,6 +195,7 @@ export const useChatStore = defineStore('chat', () => {
     loading,
     messagesLoading,
     sending,
+    uploading,
     error,
     activeConversation,
     activeTitle,
@@ -157,6 +203,7 @@ export const useChatStore = defineStore('chat', () => {
     openConversation,
     loadEarlier,
     send,
+    sendAttachment,
     receiveMessage,
     markActiveRead
   }
