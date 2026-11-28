@@ -1113,16 +1113,62 @@ export function createAiFeature(deps) {
   }
 
 
+  function getNavigationSnapshot() {
+    return {
+      conversationId: aiConversationId ? String(aiConversationId) : null
+    };
+  }
+
+  async function restoreNavigationSnapshot(snapshot, options = {}) {
+    exitSelection();
+    const id = snapshot && snapshot.conversationId
+      ? String(snapshot.conversationId) : null;
+    if (!id) {
+      // 返回 AI 列表时保留当前会话，让桌面端主区域不突然变成空白；
+      // 只有回到“新对话”才清空会话内容。
+      if (options.contentOpen) {
+        aiConversationId = null;
+        aiMessages = [];
+        aiScope = null;
+        aiHasEarlier = false;
+        aiLoadingEarlier = false;
+      }
+      aiMessagesLoading = false;
+      return;
+    }
+    const changed = String(aiConversationId || '') !== id;
+    aiConversationId = id;
+    if (changed) {
+      aiMessages = [];
+      aiScope = null;
+      aiHasEarlier = false;
+      aiLoadingEarlier = false;
+    }
+    if (!options.contentOpen || (!changed && aiMessages.length)) return;
+    aiMessagesLoading = true;
+    try {
+      await loadAiConversationData(id);
+    } catch (e) {
+      aiMessages = [];
+      aiScope = null;
+    } finally {
+      aiMessagesLoading = false;
+    }
+  }
+
   return {
     renderListPanel,
     renderConversationList,
     activateConversation: async (id) => {
       if (aiSelectionMode) {
         toggleConversationSelection(id);
-        return;
+        return false;
       }
       await openAiConversation(id);
+      return true;
     },
+    getNavigationSnapshot,
+    restoreNavigationSnapshot,
     toggleSelectMode,
     selectAllConversations,
     exitSelection,

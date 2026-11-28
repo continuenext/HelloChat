@@ -452,7 +452,7 @@ export function createGroupsFeature(deps) {
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('join');
-      window.history.replaceState({}, '', url.pathname + (url.search || '') + url.hash);
+      window.history.replaceState(window.history.state || {}, '', url.pathname + (url.search || '') + url.hash);
     } catch (e) { /* ignore */ }
     pendingInviteCode = '';
   }

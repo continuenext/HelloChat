@@ -19,6 +19,7 @@ import { createGroupsFeature } from './features/groups.js';
 import { createContactsFeature } from './features/contacts.js';
 import { createSessionFeature } from './features/session.js';
 import { createSettingsFeature } from './features/settings.js';
+import { createNavigationFeature } from './features/navigation.js';
 import { avatarHtml } from './core/avatar.js';
 import { downloadImage, openImagePreview } from './core/media.js';
 import { createCallFeature } from './features/call.js';
@@ -127,6 +128,7 @@ import {
   }
 
   function resetClientSession() {
+    navigationFeature.stop();
     if (wsClient) wsClient.close();
     wsClient = null;
     wsStatus = 'offline';
@@ -967,6 +969,7 @@ import {
     saveLocal();
     rebuildChats();
     render();
+    navigationFeature.start();
     groupsFeature.handlePendingInvite().catch(() => {});
     refreshWallet().catch(() => {});
     connectWs();
@@ -2769,11 +2772,13 @@ import {
     if (nextView === 'moments') {
       momentsFeature.refresh().catch((e) => handleLoadError(e));
     }
+    navigationFeature.push();
   }
 
   function openChat(id) {
     const chat = state.chats.find((item) => item.id === id);
     if (!chat) return;
+    const replace = view === 'chats' && mobileContentOpen;
     resetMessageSelection();
     state.activeChat = id;
     chat.unread = 0;
@@ -2787,13 +2792,59 @@ import {
       loadMessages(chat, true);
     }
     updateBadges();
+    navigationFeature.push({ replace });
   }
 
   function selectContact(id) {
+    const replace = view === 'contacts' && mobileContentOpen;
     selectedContactId = id;
     view = 'contacts';
     mobileContentOpen = true;
     render();
+    navigationFeature.push({ replace });
+  }
+
+  /* ---------------- 浏览器历史 / 页面内返回 ---------------- */
+  function captureNavigationSnapshot() {
+    return {
+      view,
+      activeChat: state.activeChat || null,
+      mobileContentOpen: Boolean(mobileContentOpen),
+      detailOpen: Boolean(detailOpen),
+      selectedContactId: selectedContactId == null ? null : String(selectedContactId),
+      ai: aiFeature.getNavigationSnapshot()
+    };
+  }
+
+  async function restoreNavigationSnapshot(snapshot) {
+    if (!snapshot) return;
+    resetMessageSelection();
+    view = snapshot.view || 'chats';
+    state.activeChat = snapshot.activeChat || null;
+    mobileContentOpen = Boolean(snapshot.mobileContentOpen);
+    detailOpen = Boolean(snapshot.detailOpen);
+    selectedContactId = snapshot.selectedContactId || null;
+    if (view === 'ai') {
+      await aiFeature.restoreNavigationSnapshot(snapshot.ai, {
+        contentOpen: mobileContentOpen
+      });
+    }
+    render();
+  }
+
+  function hasTransientOverlay() {
+    const modal = $('#modalRoot');
+    return Boolean(modal && !modal.classList.contains('hidden')) || callFeature.isOpen();
+  }
+
+  function closeTransientOverlays() {
+    const modal = $('#modalRoot');
+    if (modal && !modal.classList.contains('hidden')) closeModal();
+    if (callFeature.isOpen()) callFeature.close();
+  }
+
+  function navigateBack() {
+    navigationFeature.back();
   }
 
   /* ---------------- Toast ---------------- */
@@ -2833,18 +2884,7 @@ import {
           resetMessageSelection();
           break;
         }
-        if (view === 'settings' || view === 'moments') {
-          go('chats');
-          break;
-        }
-        if (view === 'ai' && mobileContentOpen) {
-          mobileContentOpen = false;
-          render();
-          break;
-        }
-        mobileContentOpen = false;
-        detailOpen = false;
-        render();
+        navigateBack();
         break;
       case 'open-chat':
         openChat(element.dataset.chat);
@@ -2937,12 +2977,16 @@ import {
         rechargeWallet();
         break;
       case 'toggle-detail':
-        detailOpen = !detailOpen;
-        render();
+        if (detailOpen) {
+          navigateBack();
+        } else {
+          detailOpen = true;
+          render();
+          navigationFeature.push();
+        }
         break;
       case 'close-detail':
-        detailOpen = false;
-        render();
+        navigateBack();
         break;
       case 'call': {
         const chat = activeChat();
@@ -3154,21 +3198,29 @@ import {
       case 'open-knowledge':
         closeModal();
         knowledgeFeature.openView();
+        navigationFeature.push();
         break;
       case 'knowledge-back':
-        view = 'ai';
-        mobileContentOpen = true;
-        render();
+        navigateBack();
         break;
       case 'open-ai-settings':
         aiFeature.openSettings();
         break;
-      case 'open-ai-conversation':
-        aiFeature.activateConversation(element.dataset.conv).catch((e) => handleLoadError(e));
+      case 'open-ai-conversation': {
+        const replace = view === 'ai' && mobileContentOpen;
+        aiFeature.activateConversation(element.dataset.conv)
+          .then((opened) => {
+            if (opened) navigationFeature.push({ replace });
+          })
+          .catch((e) => handleLoadError(e));
         break;
-      case 'new-ai-conversation':
+      }
+      case 'new-ai-conversation': {
+        const replace = view === 'ai' && mobileContentOpen;
         aiFeature.newConversation();
+        navigationFeature.push({ replace });
         break;
+      }
       case 'ai-select-mode':
         aiFeature.toggleSelectMode();
         break;
@@ -3180,7 +3232,9 @@ import {
         aiFeature.renderConversationList();
         break;
       case 'ai-delete-selected':
-        aiFeature.deleteSelectedConversations();
+        aiFeature.deleteSelectedConversations()
+          .then(() => navigationFeature.push({ replace: true }))
+          .catch((e) => handleLoadError(e));
         break;
       case 'ai-conv-menu':
         aiFeature.openConversationMenu(element.dataset.conv);
@@ -3192,7 +3246,7 @@ import {
         aiFeature.deleteConversation(element.dataset.conv);
         break;
       case 'ai-back-to-list':
-        aiFeature.backToList();
+        navigateBack();
         break;
       case 'send-ai':
         aiFeature.send();
@@ -3546,6 +3600,14 @@ import {
     handleLoadError,
     walletText,
     connectionLabel
+  });
+
+  const navigationFeature = createNavigationFeature({
+    capture: captureNavigationSnapshot,
+    restore: restoreNavigationSnapshot,
+    hasOverlay: hasTransientOverlay,
+    closeOverlays: closeTransientOverlays,
+    confirmExit: () => window.confirm('确定退出 HelloChat 吗？')
   });
 
   /* ---------------- 初始化 ---------------- */
