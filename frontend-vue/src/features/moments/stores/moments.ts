@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import * as momentApi from '@/features/moments/api'
-import type { Moment, MomentComment } from '@/features/moments/types'
+import type { Moment, MomentComment, MomentReport } from '@/features/moments/types'
 
 export const useMomentsStore = defineStore('moments', () => {
   const moments = ref<Moment[]>([])
@@ -14,6 +14,7 @@ export const useMomentsStore = defineStore('moments', () => {
   const images = ref<string[]>([])
   const searchResults = ref<Moment[]>([])
   const searchActive = ref(false)
+  const reports = ref<MomentReport[]>([])
 
   function normalize(moment: Moment): Moment {
     return {
@@ -86,6 +87,22 @@ export const useMomentsStore = defineStore('moments', () => {
     await momentApi.report(moment.id, reason)
   }
 
+  async function loadReports() {
+    reports.value = (await momentApi.reports()).map((item) => ({
+      ...item,
+      id: String(item.id),
+      momentId: String(item.momentId),
+      reporter: item.reporter ? { ...item.reporter, id: String(item.reporter.id) } : undefined,
+      author: item.author ? { ...item.author, id: String(item.author.id) } : undefined
+    }))
+  }
+
+  async function handleReport(item: MomentReport, action: 'DISMISS' | 'DELETE') {
+    await momentApi.handleReport(item.id, action)
+    reports.value = reports.value.filter((report) => report.id !== item.id)
+    if (action === 'DELETE') await loadFeed()
+  }
+
   async function publish(content: string, visibility: string, visibleUserIds: string[] = []) {
     if (publishing.value) return
     if (!content.trim() && !images.value.length) throw new Error('写点什么或添加图片再发布吧')
@@ -139,7 +156,8 @@ export const useMomentsStore = defineStore('moments', () => {
 
   return {
     moments, nextBeforeId, loading, loadingMore, publishing, uploading, error, images,
-    searchResults, searchActive,
-    loadFeed, uploadImage, removeImage, publish, search, report, toggleLike, addComment, removeMoment, removeComment
+    searchResults, searchActive, reports,
+    loadFeed, uploadImage, removeImage, publish, search, report, loadReports, handleReport,
+    toggleLike, addComment, removeMoment, removeComment
   }
 })

@@ -17,6 +17,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const searchQuery = ref('')
 const friends = ref<Array<{ userId: string; username: string; nickname?: string; remark?: string }>>([])
 const audience = ref<Set<string>>(new Set())
+const reportsOpen = ref(false)
 
 const meId = computed(() => String(auth.profile?.id || ''))
 const canLoadMore = computed(() => Boolean(moments.nextBeforeId))
@@ -100,6 +101,20 @@ async function clearSearch() {
   await moments.loadFeed()
 }
 
+async function openReports() {
+  reportsOpen.value = true
+  await moments.loadReports().catch(() => null)
+}
+
+async function handleReport(item: { id: string; momentId: string; reason: string; status: number }, action: 'DISMISS' | 'DELETE') {
+  if (action === 'DELETE' && !window.confirm('确认删除被举报的动态？')) return
+  try {
+    await moments.handleReport(item as Parameters<typeof moments.handleReport>[0], action)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '处理失败')
+  }
+}
+
 async function report(moment: Moment) {
   const reason = window.prompt('举报原因', '')
   if (!reason || !reason.trim()) return
@@ -180,6 +195,7 @@ onMounted(() => moments.loadFeed())
         <input v-model="searchQuery" placeholder="搜索朋友圈" @keyup.enter="search">
         <button class="btn-soft sm" @click="search">搜索</button>
         <button v-if="moments.searchActive" class="btn-soft sm" @click="clearSearch">清除</button>
+        <button v-if="auth.profile?.role === 'ADMIN'" class="btn-soft sm" @click="openReports">举报审核</button>
         <button class="icon-btn" title="刷新" @click="moments.loadFeed()"><AppIcon name="compass" /></button>
       </div>
     </header>
@@ -276,6 +292,26 @@ onMounted(() => moments.loadFeed())
       </div>
     </div>
 
+    <div v-if="reportsOpen" class="kb-modal-overlay" @click.self="reportsOpen = false">
+      <div class="kb-modal">
+        <header><h3>朋友圈举报审核</h3><button @click="reportsOpen = false">×</button></header>
+        <div v-if="!moments.reports.length" class="vue-empty">暂无待处理举报</div>
+        <div v-for="item in moments.reports" :key="item.id" class="report-row">
+          <div class="report-main">
+            <div class="report-meta">
+              举报人 {{ item.reporter?.nickname || item.reporter?.username || '用户' }} ·
+              作者 {{ item.author?.nickname || item.author?.username || '用户' }}
+            </div>
+            <div class="report-content">{{ item.content || '[图片动态]' }}</div>
+            <div class="report-reason">原因：{{ item.reason }}</div>
+          </div>
+          <div class="report-actions">
+            <button class="btn-soft sm" @click="handleReport(item, 'DISMISS')">忽略</button>
+            <button class="btn-soft sm danger" @click="handleReport(item, 'DELETE')">删除</button>
+          </div>
+        </div>
+      </div>
+    </div>
     <div v-if="previewImage" class="image-preview" @click="previewImage = ''">
       <img :src="previewImage" alt="预览">
       <button type="button" @click.stop="previewImage = ''">×</button>

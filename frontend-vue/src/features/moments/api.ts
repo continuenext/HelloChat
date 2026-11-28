@@ -1,5 +1,5 @@
 import { request } from '@/shared/api/http'
-import type { FeedResponse, LikeResponse, Moment, MomentComment } from './types'
+import type { FeedResponse, LikeResponse, Moment, MomentComment, MomentReport } from './types'
 
 export function feed(beforeId?: string, limit = 20) {
   const params = new URLSearchParams({ limit: String(limit) })
@@ -49,5 +49,15 @@ export function uploadImage(file: File) {
   return request<{ url: string; objectKey: string; contentType: string; sizeBytes: number }>('/files/upload', {
     method: 'POST',
     body: form
+  })
+}
+
+export function reports() {
+  return request<MomentReport[]>('/moments/reports?status=0&limit=100')
+}
+
+export function handleReport(id: string, action: 'DISMISS' | 'DELETE') {
+  return request<void>(`/moments/reports/${encodeURIComponent(id)}/handle`, {
+    method: 'POST', body: { action }
   })
 }

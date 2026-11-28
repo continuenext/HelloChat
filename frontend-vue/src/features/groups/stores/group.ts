@@ -33,7 +33,7 @@ export const useGroupStore = defineStore('group', () => {
     }
   }
 
-  async function update(body: { name?: string; notice?: string }) {
+  async function update(body: { name?: string; notice?: string; joinMode?: string; muteAll?: boolean }) {
     if (!detail.value) return
     detail.value = normalize(await groupApi.updateGroup(detail.value.id, body))
   }

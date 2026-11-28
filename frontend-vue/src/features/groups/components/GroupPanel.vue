@@ -110,6 +110,24 @@ async function reject(requestId: string) {
   }
 }
 
+async function toggleJoinMode() {
+  try {
+    await group.update({ joinMode: group.detail?.joinMode === 'APPROVAL' ? 'FREE' : 'APPROVAL' })
+    emit('changed')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '修改入群方式失败')
+  }
+}
+
+async function toggleMuteAll() {
+  try {
+    await group.update({ muteAll: !group.detail?.muteAll })
+    emit('changed')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '修改全员禁言失败')
+  }
+}
+
 async function save() {
   try {
     await group.update({ name: name.value.trim(), notice: notice.value.trim() })
@@ -197,6 +215,12 @@ onMounted(async () => { await load(); await loadRequests() })
         <div class="gp-head-actions">
           <button v-if="isManager" class="btn-soft" @click="save">保存群资料</button>
           <button v-if="isManager" class="btn-soft" @click="invite">邀请链接</button>
+          <button v-if="isManager" class="btn-soft" @click="toggleJoinMode">
+            {{ group.detail.joinMode === 'APPROVAL' ? '关闭入群审批' : '开启入群审批' }}
+          </button>
+          <button v-if="isManager" class="btn-soft" :class="{ danger: group.detail.muteAll }" @click="toggleMuteAll">
+            {{ group.detail.muteAll ? '关闭全员禁言' : '开启全员禁言' }}
+          </button>
         </div>
 
         <div class="gp-members-head">

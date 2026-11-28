@@ -11,7 +11,7 @@ export function groupByConversation(conversationId: string) {
   return request<GroupDetail>(`/groups/conversation/${encodeURIComponent(conversationId)}`)
 }
 
-export function updateGroup(id: string, body: { name?: string; notice?: string }) {
+export function updateGroup(id: string, body: { name?: string; notice?: string; joinMode?: string; muteAll?: boolean }) {
   return request<GroupDetail>(`/groups/${encodeURIComponent(id)}`, { method: 'PATCH', body })
 }
 

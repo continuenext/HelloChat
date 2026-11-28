@@ -37,3 +37,15 @@ export interface LikeResponse {
   liked: boolean
   likeCount: number
 }
+
+export interface MomentReport {
+  id: string
+  momentId: string
+  reporter?: { id: string; username: string; nickname?: string }
+  author?: { id: string; username: string; nickname?: string }
+  reason: string
+  content?: string
+  images?: string[]
+  status: number
+  createdAt?: string
+}
