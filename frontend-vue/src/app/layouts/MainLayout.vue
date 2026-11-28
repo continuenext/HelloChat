@@ -24,6 +24,10 @@ const navItems = [
 
 const avatarText = computed(() => (auth.displayName || '我').slice(0, 1))
 
+function avatarSrc(url?: string) {
+  return url ? new URL(url, window.location.origin).href : ''
+}
+
 function isActive(name: string) {
   return route.name === name || (name === 'chats' && route.name === 'chats')
 }
@@ -74,7 +78,8 @@ onBeforeUnmount(() => {
     <aside class="rail">
       <div class="rail-top">
         <button class="rail-avatar" title="个人资料" aria-label="个人资料" @click="go('settings')">
-          {{ avatarText }}
+          <img v-if="auth.profile?.avatarUrl" :src="avatarSrc(auth.profile.avatarUrl)" alt="">
+          <template v-else>{{ avatarText }}</template>
         </button>
         <button class="rail-btn rail-bell" title="通知" aria-label="通知" @click="notificationsOpen = true">
           <AppIcon name="bell" />
