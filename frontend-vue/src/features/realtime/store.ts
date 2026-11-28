@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { WSClient, type WsFrame, type WsStatus } from '@/shared/realtime/ws'
 import { useChatStore } from '@/features/chat/stores/chat'
+import { useNotificationStore } from '@/features/notifications/store'
 import type { ChatMessage } from '@/features/chat/types'
 
 export const useRealtimeStore = defineStore('realtime', () => {
@@ -28,6 +29,8 @@ export const useRealtimeStore = defineStore('realtime', () => {
     if (frame.type === 'PUSH') {
       const message = frameToMessage(frame)
       if (message) chat.receiveMessage(message)
+    } else if (frame.type === 'NOTIFY') {
+      useNotificationStore().increment()
     }
   }
 

@@ -4,9 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import { useAuthStore } from '@/features/auth/stores/auth'
 import { useRealtimeStore } from '@/features/realtime/store'
+import { useNotificationStore } from '@/features/notifications/store'
+import NotificationPanel from '@/features/notifications/components/NotificationPanel.vue'
 
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
+const notifications = useNotificationStore()
+const notificationsOpen = ref(false)
 const router = useRouter()
 const route = useRoute()
 const theme = ref<'light' | 'dark'>('light')
@@ -48,6 +52,7 @@ onMounted(() => {
     theme.value = 'light'
   }
   if (!auth.profile) auth.fetchProfile().catch(() => null)
+  notifications.refreshUnread().catch(() => null)
   realtime.connect()
   window.addEventListener('hellochat:auth-lost', onAuthLost)
 })
@@ -71,8 +76,9 @@ onBeforeUnmount(() => {
         <button class="rail-avatar" title="个人资料" aria-label="个人资料" @click="go('settings')">
           {{ avatarText }}
         </button>
-        <button class="rail-btn rail-bell" title="通知" aria-label="通知">
+        <button class="rail-btn rail-bell" title="通知" aria-label="通知" @click="notificationsOpen = true">
           <AppIcon name="bell" />
+          <span v-if="notifications.unread" class="rail-dot count">{{ notifications.unread > 99 ? '99+' : notifications.unread }}</span>
         </button>
       </div>
       <nav class="rail-nav">
@@ -91,5 +97,6 @@ onBeforeUnmount(() => {
     </aside>
 
     <RouterView />
+    <NotificationPanel v-if="notificationsOpen" @close="notificationsOpen = false" />
   </div>
 </template>

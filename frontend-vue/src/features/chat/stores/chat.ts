@@ -74,7 +74,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function send(content: string) {
+  async function send(content: string, quoteMessageId?: string) {
     const text = content.trim()
     if (!text || !activeId.value || sending.value) return
     sending.value = true
@@ -91,7 +91,7 @@ export const useChatStore = defineStore('chat', () => {
     }
     messages.value = messages.value.concat(optimistic)
     try {
-      const saved = await chatApi.sendText(activeId.value, text, tempId)
+      const saved = await chatApi.sendText(activeId.value, text, tempId, quoteMessageId)
       const index = messages.value.findIndex((item) => item.clientMsgId === tempId)
       if (index >= 0) messages.value[index] = saved
       const current = activeConversation.value
@@ -175,6 +175,25 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function recall(message: ChatMessage) {
+    await chatApi.recallMessage(message.conversationId, message.id)
+    message.recalled = true
+    message.content = ''
+  }
+
+  async function removeMessage(message: ChatMessage) {
+    await chatApi.deleteMessages(message.conversationId, [message.id])
+    messages.value = messages.value.filter((item) => item.id !== message.id)
+  }
+
+  async function favorite(message: ChatMessage) {
+    await chatApi.favoriteMessage(message.conversationId, message.id)
+  }
+
+  async function forward(message: ChatMessage, targetConversationId: string) {
+    await chatApi.forwardMessage(message.conversationId, message.id, [targetConversationId])
+  }
+
   async function markActiveRead() {
     if (!activeId.value) return
     const last = messages.value[messages.value.length - 1]
@@ -204,6 +223,10 @@ export const useChatStore = defineStore('chat', () => {
     loadEarlier,
     send,
     sendAttachment,
+    recall,
+    removeMessage,
+    favorite,
+    forward,
     receiveMessage,
     markActiveRead
   }

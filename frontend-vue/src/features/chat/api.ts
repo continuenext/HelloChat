@@ -12,15 +12,43 @@ export function history(conversationId: string, beforeSeq?: number, limit = 30) 
 }
 
 export function sendMessage(conversationId: string, clientMsgId: string,
-                            contentType: string, content: string) {
+                            contentType: string, content: string, quoteMessageId?: string) {
   return request<ChatMessage>(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
     method: 'POST',
-    body: { clientMsgId, contentType, content }
+    body: { clientMsgId, contentType, content, quoteMessageId: quoteMessageId || null }
   })
 }
 
-export function sendText(conversationId: string, content: string, clientMsgId: string) {
-  return sendMessage(conversationId, clientMsgId, 'TEXT', content)
+export function sendText(conversationId: string, content: string, clientMsgId: string,
+                         quoteMessageId?: string) {
+  return sendMessage(conversationId, clientMsgId, 'TEXT', content, quoteMessageId)
+}
+
+export function recallMessage(conversationId: string, messageId: string) {
+  return request<void>(`/conversations/${encodeURIComponent(conversationId)}` +
+    `/messages/${encodeURIComponent(messageId)}/recall`, { method: 'POST' })
+}
+
+export function deleteMessages(conversationId: string, messageIds: string[]) {
+  return request<number[]>(`/conversations/${encodeURIComponent(conversationId)}/messages/delete`, {
+    method: 'POST', body: { messageIds }
+  })
+}
+
+export function favoriteMessage(conversationId: string, messageId: string) {
+  return request(`/conversations/${encodeURIComponent(conversationId)}` +
+    `/messages/${encodeURIComponent(messageId)}/favorite`, { method: 'POST' })
+}
+
+export function forwardMessage(conversationId: string, messageId: string, targetConversationIds: string[]) {
+  return request<ChatMessage[]>(`/conversations/${encodeURIComponent(conversationId)}` +
+    `/messages/${encodeURIComponent(messageId)}/forward`, {
+    method: 'POST',
+    body: {
+      requestId: `fwd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+      targetConversationIds
+    }
+  })
 }
 
 export function uploadAttachment(file: File, kind: 'IMAGE' | 'FILE') {

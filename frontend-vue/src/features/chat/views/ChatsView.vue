@@ -6,6 +6,8 @@ import { useRealtimeStore } from '@/features/realtime/store'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { ChatMessage } from '@/features/chat/types'
 import { claimRedPacket, createRedPacket, redPacketDetail, type RedPacketDetail, type RedPacketMessage } from '@/features/chat/redpacket'
+import GroupCreateModal from '@/features/groups/components/GroupCreateModal.vue'
+import GroupPanel from '@/features/groups/components/GroupPanel.vue'
 
 const chat = useChatStore()
 const auth = useAuthStore()
@@ -21,6 +23,11 @@ const redPacketBusy = ref(false)
 const redPacketDetailData = ref<RedPacketDetail | null>(null)
 const redPacketCreateOpen = ref(false)
 const redPacketForm = ref({ amount: '8.88', count: 5, blessing: '恭喜发财，大吉大利', type: 'LUCKY' })
+const groupCreateOpen = ref(false)
+const groupPanelConversationId = ref('')
+const quotedMessage = ref<ChatMessage | null>(null)
+const forwardSource = ref<ChatMessage | null>(null)
+const forwardOpen = ref(false)
 const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
@@ -88,6 +95,85 @@ function sizeLabel(bytes?: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+interface QuoteInfo {
+  messageId?: string
+  senderId?: string
+  snippet?: string
+  type?: string
+}
+
+function quote(message: ChatMessage): QuoteInfo | null {
+  if (!message.extra) return null
+  try {
+    const extra = JSON.parse(message.extra) as { quote?: QuoteInfo }
+    return extra.quote || null
+  } catch {
+    return null
+  }
+}
+
+function quoteSender(message: ChatMessage) {
+  const item = quote(message)
+  if (!item) return ''
+  return item.senderId === String(auth.profile?.id) ? '我' : chat.activeTitle
+}
+
+function canRecall(message: ChatMessage) {
+  if (!isSelf(message) || message.recalled || String(message.id).startsWith('tmp_')) return false
+  if (!message.createdAt) return true
+  return Date.now() - new Date(message.createdAt).getTime() <= 120_000
+}
+
+function reply(message: ChatMessage) {
+  if (message.recalled || String(message.id).startsWith('tmp_')) return
+  quotedMessage.value = message
+  nextTick(() => document.querySelector<HTMLTextAreaElement>('.vue-chat .composer-box textarea')?.focus())
+}
+
+async function recall(message: ChatMessage) {
+  if (!window.confirm('撤回这条消息？')) return
+  try {
+    await chat.recall(message)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '撤回失败')
+  }
+}
+
+async function remove(message: ChatMessage) {
+  if (!window.confirm('删除这条消息？')) return
+  try {
+    await chat.removeMessage(message)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '删除失败')
+  }
+}
+
+async function favorite(message: ChatMessage) {
+  try {
+    await chat.favorite(message)
+    window.alert('已收藏')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '收藏失败')
+  }
+}
+
+function openForward(message: ChatMessage) {
+  forwardSource.value = message
+  forwardOpen.value = true
+}
+
+async function forwardTo(conversationId: string) {
+  if (!forwardSource.value) return
+  try {
+    await chat.forward(forwardSource.value, conversationId)
+    forwardOpen.value = false
+    forwardSource.value = null
+    window.alert('已转发')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '转发失败')
+  }
 }
 
 function messageText(message: ChatMessage) {
@@ -201,12 +287,26 @@ async function submitRedPacket() {
   }
 }
 
+async function groupCreated(conversationId: string) {
+  groupCreateOpen.value = false
+  await chat.loadConversations()
+  await chat.openConversation(conversationId)
+  mobileChatOpen.value = true
+  scrollToBottom()
+}
+
+async function reloadAfterGroupChange() {
+  await chat.loadConversations()
+  if (chat.activeId) await chat.openConversation(chat.activeId)
+}
+
 async function send() {
   if (!draft.value.trim()) return
   const content = draft.value
   draft.value = ''
   try {
-    await chat.send(content)
+    await chat.send(content, quotedMessage.value?.id)
+    quotedMessage.value = null
     scrollToBottom()
   } catch {
     draft.value = content
@@ -228,6 +328,9 @@ onMounted(async () => {
           <h2>消息</h2>
           <p>{{ chat.conversations.length }} 个会话 · {{ realtime.status === 'online' ? '实时在线' : (realtime.status === 'connecting' ? '连接中…' : '离线') }}</p>
         </div>
+        <button class="icon-btn labeled" title="发起群聊" @click="groupCreateOpen = true">
+          <span>＋</span><span>发起群聊</span>
+        </button>
       </header>
       <div class="search-box">
         <AppIcon name="search" />
@@ -265,6 +368,9 @@ onMounted(async () => {
               </div>
             </div>
           </div>
+          <div v-if="String(chat.activeConversation.type).toUpperCase() === 'GROUP'" class="chat-actions">
+            <button class="icon-btn" title="群资料" @click="groupPanelConversationId = String(chat.activeConversation.conversationId)">⋯</button>
+          </div>
         </header>
 
         <div ref="messagesBox" class="messages">
@@ -274,6 +380,10 @@ onMounted(async () => {
           </button>
           <div v-for="message in chat.messages" :key="message.id" class="msg-row" :class="{ self: isSelf(message) }">
             <div class="bubble-wrap">
+              <div v-if="quote(message)" class="quote-block">
+                <span class="quote-name">{{ quoteSender(message) }}</span>
+                <span class="quote-snippet">{{ quote(message)?.snippet }}</span>
+              </div>
               <div v-if="message.recalled" class="bubble recalled">消息已撤回</div>
               <div v-else-if="message.type === 'IMAGE' && attachment(message)" class="bubble bare">
                 <button type="button" class="chat-image" @click="previewImage = absoluteUrl(attachment(message)?.url)">
@@ -301,6 +411,13 @@ onMounted(async () => {
               </div>
               <div v-else class="bubble">{{ messageText(message) }}</div>
               <span class="meta">{{ formatTime(message.createdAt) }}</span>
+              <span v-if="!message.recalled" class="msg-actions">
+                <button @click="reply(message)">回复</button>
+                <button @click="favorite(message)">收藏</button>
+                <button @click="openForward(message)">转发</button>
+                <button v-if="canRecall(message)" @click="recall(message)">撤回</button>
+                <button class="danger" @click="remove(message)">删除</button>
+              </span>
             </div>
           </div>
           <div v-if="!chat.messages.length && !chat.messagesLoading" class="vue-empty">还没有消息，打个招呼吧</div>
@@ -316,6 +433,13 @@ onMounted(async () => {
             <input ref="fileInput" class="hidden" type="file" @change="chooseAttachment($event, 'FILE')">
             <span v-if="chat.uploading" class="composer-hint">上传中…</span>
           </div>
+          <div v-if="quotedMessage" class="composer-quote">
+            <div class="composer-quote-body">
+              <span>{{ isSelf(quotedMessage) ? '我' : chat.activeTitle }}</span>
+              <div>{{ messageText(quotedMessage) }}</div>
+            </div>
+            <button class="composer-quote-cancel" @click="quotedMessage = null">×</button>
+          </div>
           <div class="composer-box">
             <textarea v-model="draft" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送"
                       @keydown.enter.exact.prevent="send" />
@@ -326,6 +450,22 @@ onMounted(async () => {
         </div>
       </div>
     </main>
+    <div v-if="forwardOpen" class="forward-overlay" @click.self="forwardOpen = false">
+      <div class="forward-modal">
+        <header><h3>转发到</h3><button @click="forwardOpen = false">×</button></header>
+        <button v-for="item in chat.conversations.filter((c) => String(c.conversationId) !== String(chat.activeId))"
+                :key="item.conversationId" class="forward-row" @click="forwardTo(String(item.conversationId))">
+          <span class="conv-avatar">{{ conversationName(item).slice(0, 1) }}</span>
+          <span>{{ conversationName(item) }}</span>
+        </button>
+        <div v-if="chat.conversations.length <= 1" class="vue-empty">没有其他会话可转发</div>
+      </div>
+    </div>
+    <GroupCreateModal v-if="groupCreateOpen" @close="groupCreateOpen = false" @created="groupCreated" />
+    <GroupPanel v-if="groupPanelConversationId" :conversation-id="groupPanelConversationId"
+                @close="groupPanelConversationId = ''"
+                @changed="reloadAfterGroupChange"
+                @left="groupPanelConversationId = ''; chat.loadConversations()" />
     <div v-if="redPacketCreateOpen" class="rp-overlay" @click.self="redPacketCreateOpen = false">
       <div class="rp-modal">
         <h3>发红包</h3>
@@ -414,6 +554,20 @@ onMounted(async () => {
 .chat-view { height: 100%; display: flex; flex-direction: column; min-width: 0; }
 .chat-view .messages { flex: 1; overflow-y: auto; }
 .chat-view .composer { flex: none; }
+.msg-actions { display: none; gap: 2px; margin-top: 1px; }
+.msg-row:hover .msg-actions { display: flex; }
+.msg-actions button { border: 0; background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; padding: 1px 3px; border-radius: 4px; }
+.msg-actions button:hover { background: var(--panel-2); color: var(--primary); }
+.msg-actions button.danger { color: var(--danger); }
+.quote-block { max-width: 100%; margin-bottom: 4px; }
+.forward-overlay { position: fixed; inset: 0; z-index: 115; background: rgba(8,12,20,.45); display: grid; place-items: center; padding: 20px; }
+.forward-modal { width: min(360px, 92vw); max-height: 70vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; box-shadow: var(--shadow-lg); }
+.forward-modal header { display: flex; justify-content: space-between; align-items: center; }
+.forward-modal h3 { margin: 0 0 10px; }
+.forward-modal header button { border: 0; background: transparent; color: var(--muted); font-size: 22px; cursor: pointer; }
+.forward-row { width: 100%; display: flex; align-items: center; gap: 9px; border: 0; background: transparent; color: var(--text); padding: 9px 4px; border-radius: 8px; cursor: pointer; text-align: left; }
+.forward-row:hover { background: var(--panel-2); }
+@media (max-width: 900px) { .msg-actions { display: flex; flex-wrap: wrap; } }
 .chat-image { padding: 0; border: 0; background: transparent; cursor: zoom-in; display: block; }
 .chat-image img { max-width: min(320px, 60vw); max-height: 260px; border-radius: 12px; display: block; }
 .chat-file {
