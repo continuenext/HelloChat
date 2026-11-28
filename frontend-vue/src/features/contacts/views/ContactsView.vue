@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useContactsStore } from '@/features/contacts/stores/contacts'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { Friend, FriendRequest } from '@/features/contacts/types'
@@ -7,6 +8,7 @@ import TagManager from '@/features/contacts/TagManager.vue'
 import FriendTagsModal from '@/features/contacts/FriendTagsModal.vue'
 
 const contacts = useContactsStore()
+const route = useRoute()
 const tab = ref<'friends' | 'requests' | 'blacklist'>('friends')
 const keyword = ref('')
 const searchOpen = ref(false)
@@ -106,7 +108,14 @@ async function unblock(userId: string) {
   }
 }
 
-onMounted(() => contacts.load())
+onMounted(() => {
+  if (route.query.tab === 'requests') tab.value = 'requests'
+  contacts.load()
+})
+
+watch(() => route.query.tab, (value) => {
+  if (value === 'requests') tab.value = 'requests'
+})
 </script>
 
 <template>

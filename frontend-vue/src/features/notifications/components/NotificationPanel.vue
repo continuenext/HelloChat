@@ -1,9 +1,14 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useNotificationStore } from '@/features/notifications/store'
+import { useChatStore } from '@/features/chat/stores/chat'
+import { request } from '@/shared/api/http'
 
 const emit = defineEmits<{ close: [] }>()
 const notifications = useNotificationStore()
+const router = useRouter()
+const chat = useChatStore()
 
 function formatTime(value?: string) {
   if (!value) return ''
@@ -14,6 +19,26 @@ function formatTime(value?: string) {
 
 async function open(item: Parameters<typeof notifications.read>[0]) {
   await notifications.read(item).catch(() => null)
+  emit('close')
+  const type = item.type || ''
+  if (type === 'FRIEND_REQUEST' || type === 'FRIEND_ACCEPTED') {
+    await router.push({ name: 'contacts', query: { tab: 'requests' } })
+    return
+  }
+  if (type.startsWith('MOMENT_')) {
+    await router.push({ name: 'moments' })
+    return
+  }
+  if (type.startsWith('GROUP_') && item.payload) {
+    try {
+      const detail = await request<{ conversationId: string }>(`/groups/${encodeURIComponent(item.payload)}`)
+      await router.push({ name: 'chats' })
+      await chat.loadConversations()
+      await chat.openConversation(String(detail.conversationId))
+    } catch {
+      await router.push({ name: 'chats' })
+    }
+  }
 }
 
 onMounted(() => notifications.load())

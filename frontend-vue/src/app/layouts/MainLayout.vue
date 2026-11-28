@@ -8,6 +8,7 @@ import { useNotificationStore } from '@/features/notifications/store'
 import NotificationPanel from '@/features/notifications/components/NotificationPanel.vue'
 import JoinGroupDialog from '@/features/groups/JoinGroupDialog.vue'
 import { useChatStore } from '@/features/chat/stores/chat'
+import { useSessionGuard } from '@/app/guards/useSessionGuard'
 
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
@@ -15,6 +16,7 @@ const notifications = useNotificationStore()
 const notificationsOpen = ref(false)
 const inviteCode = ref('')
 const chat = useChatStore()
+useSessionGuard()
 const router = useRouter()
 const route = useRoute()
 const theme = ref<'light' | 'dark'>('light')
