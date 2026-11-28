@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useKnowledgeStore } from '@/features/knowledge/stores/knowledge'
 import KbFolderNode from '@/features/knowledge/components/KbFolderNode.vue'
 import AppIcon from '@/shared/ui/AppIcon.vue'
+import KbMoveModal from '@/features/knowledge/components/KbMoveModal.vue'
+import KbVersionsModal from '@/features/knowledge/components/KbVersionsModal.vue'
+import KbAclPanel from '@/features/knowledge/components/KbAclPanel.vue'
 import type { KbDocument, KbFolder } from '@/features/knowledge/types'
 
 const kb = useKnowledgeStore()
@@ -10,6 +13,9 @@ const selectedFolderId = ref('')
 const mobileDocsOpen = ref(false)
 const search = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const moveDoc = ref<KbDocument | null>(null)
+const versionsDoc = ref<KbDocument | null>(null)
+const aclOpen = ref(false)
 let pollTimer: number | null = null
 
 const statusLabel: Record<string, string> = {
@@ -190,6 +196,7 @@ onBeforeUnmount(() => {
             <AppIcon name="search" />
             <input v-model="search" placeholder="搜索文档">
           </div>
+          <button v-if="activeKb" class="btn-soft sm" @click="aclOpen = true">权限</button>
           <button class="btn-primary sm" :disabled="!activeKb || kb.uploading" @click="fileInput?.click()">
             {{ kb.uploading ? '上传中…' : '上传文档' }}
           </button>
@@ -216,12 +223,19 @@ onBeforeUnmount(() => {
             {{ statusLabel[doc.status] || doc.status }} · {{ doc.chunkCount }} 切片
           </span>
           <span class="kb-doc-actions">
+            <button class="btn-soft sm" @click="moveDoc = doc">移动</button>
+            <button class="btn-soft sm" @click="versionsDoc = doc">版本</button>
             <button class="btn-soft sm" :disabled="doc.status === 'PROCESSING'" @click="reindex(doc)">重建索引</button>
             <button class="btn-soft sm danger" @click="removeDoc(doc)">删除</button>
           </span>
         </div>
       </div>
     </main>
+    <KbMoveModal v-if="moveDoc && activeKb" :document="moveDoc" :folders="activeKb.folders"
+                 @close="moveDoc = null" @moved="kb.loadDocuments(); kb.loadTrees()" />
+    <KbVersionsModal v-if="versionsDoc" :document="versionsDoc"
+                     @close="versionsDoc = null" @changed="kb.loadDocuments()" />
+    <KbAclPanel v-if="aclOpen && activeKb" :kb-id="activeKb.kbId" @close="aclOpen = false" />
   </section>
 </template>
 

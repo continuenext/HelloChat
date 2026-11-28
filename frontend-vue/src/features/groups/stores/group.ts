@@ -61,5 +61,43 @@ export const useGroupStore = defineStore('group', () => {
     detail.value = null
   }
 
-  return { detail, loading, error, load, update, addMembers, removeMember, setRole, dissolve }
+  async function invite() {
+    if (!detail.value) return null
+    return groupApi.createInvite(detail.value.id)
+  }
+
+  async function requests() {
+    if (!detail.value) return []
+    return groupApi.joinRequests(detail.value.id)
+  }
+
+  async function approve(requestId: string) {
+    if (!detail.value) return
+    await groupApi.approveJoin(detail.value.id, requestId)
+  }
+
+  async function reject(requestId: string) {
+    if (!detail.value) return
+    await groupApi.rejectJoin(detail.value.id, requestId)
+  }
+
+  async function mute(userId: string, seconds: number) {
+    if (!detail.value) return
+    detail.value = normalize(await groupApi.muteMember(detail.value.id, userId, seconds))
+  }
+
+  async function unmute(userId: string) {
+    if (!detail.value) return
+    detail.value = normalize(await groupApi.unmuteMember(detail.value.id, userId))
+  }
+
+  async function transfer(userId: string) {
+    if (!detail.value) return
+    detail.value = normalize(await groupApi.transferOwner(detail.value.id, userId))
+  }
+
+  return {
+    detail, loading, error, load, update, addMembers, removeMember, setRole, dissolve,
+    invite, requests, approve, reject, mute, unmute, transfer
+  }
 })

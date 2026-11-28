@@ -182,8 +182,14 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function removeMessage(message: ChatMessage) {
-    await chatApi.deleteMessages(message.conversationId, [message.id])
-    messages.value = messages.value.filter((item) => item.id !== message.id)
+    await removeMessages([message])
+  }
+
+  async function removeMessages(items: ChatMessage[]) {
+    if (!items.length) return
+    await chatApi.deleteMessages(activeId.value, items.map((item) => item.id))
+    const ids = new Set(items.map((item) => item.id))
+    messages.value = messages.value.filter((item) => !ids.has(item.id))
   }
 
   async function favorite(message: ChatMessage) {
@@ -192,6 +198,12 @@ export const useChatStore = defineStore('chat', () => {
 
   async function forward(message: ChatMessage, targetConversationId: string) {
     await chatApi.forwardMessage(message.conversationId, message.id, [targetConversationId])
+  }
+
+  async function forwardMany(items: ChatMessage[], targetConversationId: string) {
+    for (const message of items) {
+      await chatApi.forwardMessage(message.conversationId, message.id, [targetConversationId])
+    }
   }
 
   async function markActiveRead() {
@@ -225,8 +237,10 @@ export const useChatStore = defineStore('chat', () => {
     sendAttachment,
     recall,
     removeMessage,
+    removeMessages,
     favorite,
     forward,
+    forwardMany,
     receiveMessage,
     markActiveRead
   }

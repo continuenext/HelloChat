@@ -1,48 +1,174 @@
 <script setup lang="ts">
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/features/auth/stores/auth'
+import { request } from '@/shared/api/http'
 import AppIcon from '@/shared/ui/AppIcon.vue'
+
+interface Wallet {
+  balanceCents: number
+  updatedAt?: string
+}
+
+interface Profile {
+  id: string
+  username: string
+  nickname?: string
+  avatarUrl?: string
+  signature?: string
+  role?: string
+  presenceMode?: string
+}
 
 const auth = useAuthStore()
 const router = useRouter()
+const nickname = ref('')
+const signature = ref('')
+const presence = ref('ONLINE')
+const wallet = ref<Wallet | null>(null)
+const saving = ref(false)
+const message = ref('')
+
+async function load() {
+  if (!auth.profile) await auth.fetchProfile().catch(() => null)
+  nickname.value = auth.profile?.nickname || ''
+  signature.value = auth.profile?.signature || ''
+  presence.value = auth.profile?.presenceMode || 'ONLINE'
+  wallet.value = await request<Wallet>('/wallet').catch(() => null)
+}
+
+async function saveProfile() {
+  saving.value = true
+  message.value = ''
+  try {
+    const updated = await request<Profile>('/users/me', {
+      method: 'PATCH',
+      body: { nickname: nickname.value.trim(), signature: signature.value.trim() }
+    })
+    auth.profile = updated
+    message.value = '资料已保存'
+  } catch (e) {
+    message.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function savePresence() {
+  try {
+    const updated = await request<Profile>('/users/me/presence', {
+      method: 'PATCH', body: { mode: presence.value }
+    })
+    auth.profile = updated
+    message.value = '在线状态已更新'
+  } catch (e) {
+    message.value = e instanceof Error ? e.message : '更新失败'
+  }
+}
+
+async function recharge() {
+  const amount = window.prompt('演示充值金额（元）', '10')
+  if (!amount) return
+  const cents = Math.round(Number(amount) * 100)
+  if (!(cents >= 1)) {
+    window.alert('金额不合法')
+    return
+  }
+  try {
+    wallet.value = await request<Wallet>('/wallet/recharge', {
+      method: 'POST',
+      body: {
+        amountCents: cents,
+        clientRequestId: `web_recharge_${Date.now().toString(36)}`
+      }
+    })
+    message.value = '充值成功'
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '充值失败')
+  }
+}
+
+function yuan(cents?: number) {
+  return `¥${((cents || 0) / 100).toFixed(2)}`
+}
 
 async function logout() {
   await auth.logout()
   await router.replace({ name: 'login' })
 }
+
+onMounted(load)
 </script>
 
 <template>
   <section class="vue-page">
     <header class="page-head">
-      <div><h1>设置</h1><p>账号与客户端</p></div>
+      <div><h1>设置</h1><p>账号资料、钱包与客户端</p></div>
     </header>
-    <div class="page-body">
+    <div class="page-body settings-body">
       <div class="profile-card">
         <span class="profile-avatar">{{ (auth.displayName || '我').slice(0, 1) }}</span>
         <div>
           <h2>{{ auth.displayName }}</h2>
           <p>@{{ auth.profile?.username }} · {{ auth.profile?.role || 'USER' }}</p>
         </div>
+        <span class="wallet-chip">钱包 {{ yuan(wallet?.balanceCents) }}</span>
       </div>
-      <div class="setting-list">
-        <div class="setting-row"><span>用户 ID</span><code>{{ auth.profile?.id }}</code></div>
-        <div class="setting-row"><span>签名</span><span>{{ auth.profile?.signature || '未设置' }}</span></div>
-        <div class="setting-row"><span>后端架构</span><span>模块化单体（暂不调整）</span></div>
-      </div>
-      <button class="btn-soft danger logout-btn" @click="logout"><AppIcon name="logout" />退出登录</button>
+
+      <section class="setting-card">
+        <h3>个人资料</h3>
+        <label>昵称<input v-model="nickname" maxlength="32"></label>
+        <label>签名<textarea v-model="signature" rows="2" maxlength="255" /></label>
+        <button class="btn-primary sm" :disabled="saving" @click="saveProfile">{{ saving ? '保存中…' : '保存资料' }}</button>
+      </section>
+
+      <section class="setting-card">
+        <h3>在线状态</h3>
+        <div class="inline-row">
+          <select v-model="presence" @change="savePresence">
+            <option value="ONLINE">在线</option>
+            <option value="BUSY">忙碌</option>
+          </select>
+          <span class="setting-hint">状态会同步给好友</span>
+        </div>
+      </section>
+
+      <section class="setting-card">
+        <h3>钱包</h3>
+        <div class="inline-row">
+          <strong class="balance">{{ yuan(wallet?.balanceCents) }}</strong>
+          <button class="btn-soft sm" @click="recharge">演示充值</button>
+        </div>
+        <p class="setting-hint">演示充值仅在开发环境开放；生产应接真实支付。</p>
+      </section>
+
+      <section class="setting-card">
+        <h3>账号</h3>
+        <div class="inline-row">
+          <span class="setting-hint">用户 ID：{{ auth.profile?.id }}</span>
+          <button class="btn-soft sm danger" @click="logout"><AppIcon name="logout" />退出登录</button>
+        </div>
+      </section>
+
+      <p v-if="message" class="setting-message">{{ message }}</p>
     </div>
   </section>
 </template>
 
 <style scoped>
-.profile-card { display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); margin-bottom: 16px; }
+.settings-body { max-width: 720px; }
+.profile-card { display: flex; align-items: center; gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); margin-bottom: 14px; }
 .profile-avatar { width: 58px; height: 58px; border-radius: 18px; display: grid; place-items: center; color: #fff; font-size: 24px; font-weight: 700; background: linear-gradient(135deg, #7aa2ff, #a78bfa); }
 .profile-card h2 { margin: 0 0 4px; font-size: 18px; }
 .profile-card p { margin: 0; color: var(--muted); font-size: 12px; }
-.setting-list { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 4px 14px; }
-.setting-row { display: flex; justify-content: space-between; gap: 20px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
-.setting-row:last-child { border-bottom: 0; }
-.setting-row span:last-child { color: var(--muted); }
-.logout-btn { margin-top: 18px; display: inline-flex; align-items: center; gap: 6px; }
+.wallet-chip { margin-left: auto; font-size: 12px; color: var(--primary); background: rgba(79,124,255,.1); padding: 5px 9px; border-radius: 999px; }
+.setting-card { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 16px; margin-bottom: 12px; }
+.setting-card h3 { margin: 0 0 10px; font-size: 14px; }
+.setting-card label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--muted); margin-bottom: 10px; }
+.setting-card input, .setting-card textarea, .setting-card select { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); color: var(--text); font-size: 13px; }
+.inline-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.setting-hint { color: var(--muted); font-size: 11px; }
+.balance { font-size: 22px; color: var(--primary); }
+.setting-message { color: var(--green); font-size: 12px; }
+.setting-card .btn-soft { display: inline-flex; align-items: center; gap: 5px; }
 </style>

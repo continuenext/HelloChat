@@ -33,3 +33,25 @@ export interface KbDocument {
   folderId?: string
   folderPath?: string
 }
+
+export interface KbDocumentVersion {
+  id: string
+  version: number
+  title: string
+  fileName?: string
+  sourceType?: string
+  sizeBytes?: number
+  status: string
+  errorMessage?: string
+  chunkCount: number
+  current: boolean
+  createdAt?: string
+}
+
+export interface KbAclEntry {
+  userId: string
+  username: string
+  nickname?: string
+  permission: string
+  createdAt?: string
+}

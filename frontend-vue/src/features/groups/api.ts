@@ -45,3 +45,53 @@ export function searchFriends() {
     remark?: string
   }>>('/friends')
 }
+
+export function createInvite(id: string) {
+  return request<{ code: string; url: string; qrDataUrl: string; expireAt: string; maxUses: number; usedCount: number }>(
+    `/groups/${encodeURIComponent(id)}/invites`,
+    { method: 'POST', body: { expireHours: 168, maxUses: 100 } }
+  )
+}
+
+export function joinRequests(id: string) {
+  return request<Array<{
+    id: string
+    userId: string
+    username: string
+    nickname?: string
+    avatarUrl?: string
+    message?: string
+    status: number
+    createdAt?: string
+  }>>(`/groups/${encodeURIComponent(id)}/join-requests`)
+}
+
+export function approveJoin(id: string, requestId: string) {
+  return request(`/groups/${encodeURIComponent(id)}/join-requests/${encodeURIComponent(requestId)}/approve`, {
+    method: 'POST'
+  })
+}
+
+export function rejectJoin(id: string, requestId: string) {
+  return request(`/groups/${encodeURIComponent(id)}/join-requests/${encodeURIComponent(requestId)}/reject`, {
+    method: 'POST'
+  })
+}
+
+export function muteMember(id: string, userId: string, durationSeconds: number) {
+  return request<GroupDetail>(`/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}/mute`, {
+    method: 'POST', body: { durationSeconds }
+  })
+}
+
+export function unmuteMember(id: string, userId: string) {
+  return request<GroupDetail>(`/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(userId)}/mute`, {
+    method: 'DELETE'
+  })
+}
+
+export function transferOwner(id: string, userId: string) {
+  return request<GroupDetail>(`/groups/${encodeURIComponent(id)}/owner`, {
+    method: 'PATCH', body: { userId }
+  })
+}

@@ -7,7 +7,7 @@ export function feed(beforeId?: string, limit = 20) {
   return request<FeedResponse>(`/moments/feed?${params}`)
 }
 
-export function publish(body: { content: string; images: string[]; visibility: string }) {
+export function publish(body: { content: string; images: string[]; visibility: string; visibleUserIds?: string[] }) {
   return request<Moment>('/moments', { method: 'POST', body })
 }
 
@@ -29,6 +29,16 @@ export function deleteMoment(id: string) {
 export function deleteComment(momentId: string, commentId: string) {
   return request<void>(`/moments/${encodeURIComponent(momentId)}/comments/${encodeURIComponent(commentId)}`, {
     method: 'DELETE'
+  })
+}
+
+export function search(keyword: string) {
+  return request<FeedResponse>(`/moments/search?q=${encodeURIComponent(keyword)}&limit=30`)
+}
+
+export function report(id: string, reason: string) {
+  return request<void>(`/moments/${encodeURIComponent(id)}/report`, {
+    method: 'POST', body: { reason }
   })
 }
 

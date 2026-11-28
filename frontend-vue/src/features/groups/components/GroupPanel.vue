@@ -20,6 +20,7 @@ const notice = ref('')
 const addingOpen = ref(false)
 const friends = ref<Friend[]>([])
 const selected = ref<Set<string>>(new Set())
+const joinRequests = ref<Array<{ id: string; nickname?: string; username: string; message?: string }>>([])
 
 const isManager = computed(() => ['OWNER', 'ADMIN'].includes(group.detail?.myRole || ''))
 const isOwner = computed(() => group.detail?.myRole === 'OWNER')
@@ -39,6 +40,74 @@ async function load() {
   await group.load(props.conversationId)
   name.value = group.detail?.name || ''
   notice.value = group.detail?.notice || ''
+}
+
+async function loadRequests() {
+  if (!group.detail || !isManager.value) return
+  try {
+    joinRequests.value = await group.requests()
+  } catch {
+    joinRequests.value = []
+  }
+}
+
+async function invite() {
+  try {
+    const result = await group.invite()
+    if (result) {
+      await navigator.clipboard?.writeText(result.url).catch(() => null)
+      window.alert(`邀请链接（已尝试复制）：\n${result.url}`)
+    }
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '生成邀请失败')
+  }
+}
+
+async function mute(member: { userId: string; muteUntil?: string }) {
+  if (member.muteUntil) {
+    try {
+      await group.unmute(member.userId)
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '解除禁言失败')
+    }
+    return
+  }
+  const minutes = Number(window.prompt('禁言时长（分钟）', '10'))
+  if (!Number.isFinite(minutes) || minutes <= 0) return
+  try {
+    await group.mute(member.userId, Math.round(minutes * 60))
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '禁言失败')
+  }
+}
+
+async function transfer(member: { userId: string; nickname?: string; username: string }) {
+  if (!window.confirm(`把群主转让给 ${displayName(member)}？`)) return
+  try {
+    await group.transfer(member.userId)
+    emit('changed')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '转让失败')
+  }
+}
+
+async function approve(requestId: string) {
+  try {
+    await group.approve(requestId)
+    joinRequests.value = joinRequests.value.filter((item) => item.id !== requestId)
+    emit('changed')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '操作失败')
+  }
+}
+
+async function reject(requestId: string) {
+  try {
+    await group.reject(requestId)
+    joinRequests.value = joinRequests.value.filter((item) => item.id !== requestId)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '操作失败')
+  }
 }
 
 async function save() {
@@ -107,7 +176,7 @@ async function toggleAdmin(member: { userId: string; role: string }) {
   }
 }
 
-onMounted(load)
+onMounted(async () => { await load(); await loadRequests() })
 </script>
 
 <template>
@@ -125,7 +194,10 @@ onMounted(load)
       <div v-else-if="group.detail" class="gp-body">
         <label>群名称<input v-model="name" maxlength="64" :disabled="!isManager"></label>
         <label>群公告<textarea v-model="notice" maxlength="512" rows="3" :disabled="!isManager" /></label>
-        <button v-if="isManager" class="btn-soft" @click="save">保存群资料</button>
+        <div class="gp-head-actions">
+          <button v-if="isManager" class="btn-soft" @click="save">保存群资料</button>
+          <button v-if="isManager" class="btn-soft" @click="invite">邀请链接</button>
+        </div>
 
         <div class="gp-members-head">
           <span>群成员（{{ group.detail.memberCount }}）</span>
@@ -142,11 +214,28 @@ onMounted(load)
               <button v-if="isOwner && member.role !== 'OWNER'" @click="toggleAdmin(member)">
                 {{ member.role === 'ADMIN' ? '取消管理员' : '设为管理员' }}
               </button>
+              <button v-if="isManager && member.role !== 'OWNER'" @click="mute(member)">
+                {{ member.muteUntil ? '解除禁言' : '禁言' }}
+              </button>
+              <button v-if="isOwner && member.role !== 'OWNER'" @click="transfer(member)">转让群主</button>
               <button v-if="member.role !== 'OWNER' && (isManager || member.userId === meId)"
                       class="danger" @click="remove(member)">
                 {{ member.userId === meId ? '退出' : '移除' }}
               </button>
             </span>
+          </div>
+        </div>
+
+        <div v-if="isManager && joinRequests.length" class="gp-requests">
+          <div class="gp-members-head">入群申请</div>
+          <div v-for="request in joinRequests" :key="request.id" class="gp-member">
+            <span class="gp-avatar">{{ (request.nickname || request.username).slice(0, 1) }}</span>
+            <span class="gp-member-main">
+              <span class="gp-member-name">{{ request.nickname || request.username }}</span>
+              <span class="gp-role">{{ request.message || '申请加入群聊' }}</span>
+            </span>
+            <button class="btn-soft sm" @click="approve(request.id)">通过</button>
+            <button class="btn-soft sm danger" @click="reject(request.id)">拒绝</button>
           </div>
         </div>
 
@@ -205,6 +294,8 @@ onMounted(load)
 .gp-member-actions button { border: 0; background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; }
 .gp-member-actions button:hover { color: var(--primary); }
 .gp-member-actions .danger { color: var(--danger); }
+.gp-head-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.gp-requests { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .gp-danger { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .gp-add { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .gp-add-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

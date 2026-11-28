@@ -56,3 +56,23 @@
     display: none;
   }
 }
+
+/* 知识库通用弹窗 */
+.kb-modal-overlay { position: fixed; inset: 0; z-index: 115; background: rgba(8,12,20,.45); display: grid; place-items: center; padding: 20px; }
+.kb-modal { width: min(460px, 94vw); max-height: 84vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: var(--shadow-lg); }
+.kb-modal header { display: flex; align-items: center; justify-content: space-between; }
+.kb-modal header h3 { margin: 0; }
+.kb-modal header button { border: 0; background: transparent; color: var(--muted); font-size: 22px; cursor: pointer; }
+.kb-modal-hint { color: var(--muted); font-size: 12px; }
+.kb-modal-error { color: var(--danger); font-size: 12px; }
+.kb-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.kb-radio-row { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
+.kb-radio-row:hover { background: var(--panel-2); }
+.kb-version-list { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.kb-version-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.kb-version-row span:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.kb-version-row strong { font-size: 13px; }
+.kb-version-row small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-version-actions { flex: none; }
+.kb-acl-form { display: flex; gap: 6px; margin: 12px 0; }
+.kb-acl-form input, .kb-acl-form select { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font-size: 12px; }

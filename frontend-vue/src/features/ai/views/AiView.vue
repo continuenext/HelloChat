@@ -4,12 +4,14 @@ import { useAiStore } from '@/features/ai/stores/ai'
 import AiMessageItem from '@/features/ai/components/AiMessageItem.vue'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { AiMessage } from '@/features/ai/types'
+import ScopePicker from '@/features/ai/ScopePicker.vue'
 
 const ai = useAiStore()
 const draft = ref('')
 const search = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
 const scopeOpen = ref(false)
+const scopePickerOpen = ref(false)
 const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
@@ -131,8 +133,8 @@ onMounted(async () => {
           <div v-if="scopeOpen" class="ai-scope-pop">
             <strong>当前知识库范围</strong>
             <p>{{ ai.scopeLabel }}</p>
-            <p class="ai-scope-hint">范围编辑仍在旧版知识库管理；这里先只读展示。</p>
-            <a href="/hellochat/#knowledge" class="btn-soft">打开旧版知识库</a>
+            <p class="ai-scope-hint">选择一个知识库或目录作为本次对话的检索范围。</p>
+            <button class="btn-soft" @click="scopeOpen = false; scopePickerOpen = true">修改范围</button>
           </div>
         </div>
         <span class="ai-model-tag">Vue 重构版</span>
@@ -176,6 +178,9 @@ onMounted(async () => {
         <div class="ai-composer-hint">AI 回答仅供参考 · 知识库范围可在旧版知识库页面管理</div>
       </div>
     </main>
+    <ScopePicker v-if="scopePickerOpen && ai.activeId" :session-id="ai.activeId" :current="ai.scope"
+                 @close="scopePickerOpen = false"
+                 @saved="ai.loadScope()" />
   </section>
 </template>
 

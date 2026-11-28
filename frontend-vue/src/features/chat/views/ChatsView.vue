@@ -26,7 +26,9 @@ const redPacketForm = ref({ amount: '8.88', count: 5, blessing: '恭喜发财，
 const groupCreateOpen = ref(false)
 const groupPanelConversationId = ref('')
 const quotedMessage = ref<ChatMessage | null>(null)
-const forwardSource = ref<ChatMessage | null>(null)
+const forwardItems = ref<ChatMessage[]>([])
+const selecting = ref(false)
+const selectedIds = ref<Set<string>>(new Set())
 const forwardOpen = ref(false)
 const mobileChatOpen = ref(false)
 
@@ -160,16 +162,54 @@ async function favorite(message: ChatMessage) {
 }
 
 function openForward(message: ChatMessage) {
-  forwardSource.value = message
+  forwardItems.value = [message]
   forwardOpen.value = true
 }
 
-async function forwardTo(conversationId: string) {
-  if (!forwardSource.value) return
+function selectedMessages() {
+  return chat.messages.filter((item) => selectedIds.value.has(String(item.id)))
+}
+
+function toggleSelect(message: ChatMessage) {
+  const next = new Set(selectedIds.value)
+  const id = String(message.id)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selectedIds.value = next
+}
+
+function toggleSelecting() {
+  selecting.value = !selecting.value
+  selectedIds.value = new Set()
+}
+
+function openBatchForward() {
+  const items = selectedMessages()
+  if (!items.length) return
+  forwardItems.value = items
+  forwardOpen.value = true
+}
+
+async function deleteSelected() {
+  const items = selectedMessages()
+  if (!items.length || !window.confirm(`删除选中的 ${items.length} 条消息？`)) return
   try {
-    await chat.forward(forwardSource.value, conversationId)
+    await chat.removeMessages(items)
+    selecting.value = false
+    selectedIds.value = new Set()
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '删除失败')
+  }
+}
+
+async function forwardTo(conversationId: string) {
+  if (!forwardItems.value.length) return
+  try {
+    await chat.forwardMany(forwardItems.value, conversationId)
     forwardOpen.value = false
-    forwardSource.value = null
+    forwardItems.value = []
+    selecting.value = false
+    selectedIds.value = new Set()
     window.alert('已转发')
   } catch (e) {
     window.alert(e instanceof Error ? e.message : '转发失败')
@@ -368,17 +408,27 @@ onMounted(async () => {
               </div>
             </div>
           </div>
-          <div v-if="String(chat.activeConversation.type).toUpperCase() === 'GROUP'" class="chat-actions">
-            <button class="icon-btn" title="群资料" @click="groupPanelConversationId = String(chat.activeConversation.conversationId)">⋯</button>
+          <div class="chat-actions">
+            <button class="icon-btn" :class="{ active: selecting }" title="多选"
+                    @click="toggleSelecting">{{ selecting ? '取消' : '多选' }}</button>
+            <button v-if="String(chat.activeConversation.type).toUpperCase() === 'GROUP'" class="icon-btn" title="群资料"
+                    @click="groupPanelConversationId = String(chat.activeConversation.conversationId)">⋯</button>
           </div>
         </header>
 
+        <div v-if="selecting" class="select-bar">
+          <span>已选择 {{ selectedIds.size }} 条</span>
+          <button class="btn-soft sm" :disabled="!selectedIds.size" @click="openBatchForward">转发</button>
+          <button class="btn-soft sm danger" :disabled="!selectedIds.size" @click="deleteSelected">删除</button>
+        </div>
         <div ref="messagesBox" class="messages">
           <button v-if="chat.messages.length >= 30" class="load-earlier" :disabled="chat.messagesLoading"
                   @click="chat.loadEarlier().then(scrollToBottom)">
             {{ chat.messagesLoading ? '加载中…' : '加载更早消息' }}
           </button>
-          <div v-for="message in chat.messages" :key="message.id" class="msg-row" :class="{ self: isSelf(message) }">
+          <div v-for="message in chat.messages" :key="message.id" class="msg-row"
+               :class="{ self: isSelf(message), selected: selectedIds.has(String(message.id)), selecting }"
+               @click="selecting && !message.recalled && toggleSelect(message)">
             <div class="bubble-wrap">
               <div v-if="quote(message)" class="quote-block">
                 <span class="quote-name">{{ quoteSender(message) }}</span>
@@ -410,8 +460,9 @@ onMounted(async () => {
                 </a>
               </div>
               <div v-else class="bubble">{{ messageText(message) }}</div>
+              <span v-if="selecting && !message.recalled" class="select-check">{{ selectedIds.has(String(message.id)) ? '✓' : '' }}</span>
               <span class="meta">{{ formatTime(message.createdAt) }}</span>
-              <span v-if="!message.recalled" class="msg-actions">
+              <span v-if="!message.recalled && !selecting" class="msg-actions">
                 <button @click="reply(message)">回复</button>
                 <button @click="favorite(message)">收藏</button>
                 <button @click="openForward(message)">转发</button>
@@ -554,6 +605,10 @@ onMounted(async () => {
 .chat-view { height: 100%; display: flex; flex-direction: column; min-width: 0; }
 .chat-view .messages { flex: 1; overflow-y: auto; }
 .chat-view .composer { flex: none; }
+.select-bar { display: flex; align-items: center; gap: 8px; padding: 7px 14px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.select-bar span { flex: 1; }
+.select-check { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--line); border-radius: 50%; font-size: 11px; color: var(--primary); }
+.msg-row.selected { background: rgba(79, 124, 255, .08); border-radius: 10px; }
 .msg-actions { display: none; gap: 2px; margin-top: 1px; }
 .msg-row:hover .msg-actions { display: flex; }
 .msg-actions button { border: 0; background: transparent; color: var(--muted); font-size: 10px; cursor: pointer; padding: 1px 3px; border-radius: 4px; }

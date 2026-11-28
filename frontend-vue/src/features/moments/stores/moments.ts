@@ -12,6 +12,8 @@ export const useMomentsStore = defineStore('moments', () => {
   const uploading = ref(false)
   const error = ref('')
   const images = ref<string[]>([])
+  const searchResults = ref<Moment[]>([])
+  const searchActive = ref(false)
 
   function normalize(moment: Moment): Moment {
     return {
@@ -68,7 +70,23 @@ export const useMomentsStore = defineStore('moments', () => {
     images.value = images.value.filter((_, i) => i !== index)
   }
 
-  async function publish(content: string, visibility: string) {
+  async function search(keyword: string) {
+    const value = keyword.trim()
+    if (!value) {
+      searchActive.value = false
+      searchResults.value = []
+      return
+    }
+    const result = await momentApi.search(value)
+    searchResults.value = (result.moments || []).map(normalize)
+    searchActive.value = true
+  }
+
+  async function report(moment: Moment, reason: string) {
+    await momentApi.report(moment.id, reason)
+  }
+
+  async function publish(content: string, visibility: string, visibleUserIds: string[] = []) {
     if (publishing.value) return
     if (!content.trim() && !images.value.length) throw new Error('写点什么或添加图片再发布吧')
     if (uploading.value) throw new Error('图片还在上传，请稍候')
@@ -77,7 +95,8 @@ export const useMomentsStore = defineStore('moments', () => {
       const created = await momentApi.publish({
         content: content.trim(),
         images: images.value.slice(),
-        visibility
+        visibility,
+        visibleUserIds: visibility === 'PARTIAL' ? visibleUserIds : []
       })
       moments.value = [normalize(created), ...moments.value]
       images.value = []
@@ -120,6 +139,7 @@ export const useMomentsStore = defineStore('moments', () => {
 
   return {
     moments, nextBeforeId, loading, loadingMore, publishing, uploading, error, images,
-    loadFeed, uploadImage, removeImage, publish, toggleLike, addComment, removeMoment, removeComment
+    searchResults, searchActive,
+    loadFeed, uploadImage, removeImage, publish, search, report, toggleLike, addComment, removeMoment, removeComment
   }
 })

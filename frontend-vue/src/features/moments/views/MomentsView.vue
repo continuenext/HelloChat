@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMomentsStore } from '@/features/moments/stores/moments'
 import { useAuthStore } from '@/features/auth/stores/auth'
+import { friends as fetchFriends } from '@/features/contacts/api'
 import AppIcon from '@/shared/ui/AppIcon.vue'
 import type { Moment, MomentComment } from '@/features/moments/types'
 
@@ -13,9 +14,13 @@ const commentDrafts = reactive<Record<string, string>>({})
 const replyTargets = reactive<Record<string, MomentComment | null>>({})
 const previewImage = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const searchQuery = ref('')
+const friends = ref<Array<{ userId: string; username: string; nickname?: string; remark?: string }>>([])
+const audience = ref<Set<string>>(new Set())
 
 const meId = computed(() => String(auth.profile?.id || ''))
 const canLoadMore = computed(() => Boolean(moments.nextBeforeId))
+const visibleList = computed(() => moments.searchActive ? moments.searchResults : moments.moments)
 
 function authorName(author: { nickname?: string; username: string }) {
   return author.nickname || author.username
@@ -56,13 +61,60 @@ async function chooseImages(event: Event) {
 
 async function publish() {
   try {
-    await moments.publish(draft.value, visibility.value)
+    if (visibility.value === 'PARTIAL' && !audience.value.size) {
+      window.alert('部分可见需要选择至少一位好友')
+      return
+    }
+    await moments.publish(draft.value, visibility.value, Array.from(audience.value))
     draft.value = ''
     visibility.value = 'FRIENDS'
+    audience.value = new Set()
   } catch (e) {
     window.alert(e instanceof Error ? e.message : '发布失败')
   }
 }
+
+function toggleAudience(id: string) {
+  const next = new Set(audience.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  audience.value = next
+}
+
+function friendName(friend: { nickname?: string; username: string; remark?: string }) {
+  return friend.remark || friend.nickname || friend.username
+}
+
+async function search() {
+  try {
+    await moments.search(searchQuery.value)
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '搜索失败')
+  }
+}
+
+async function clearSearch() {
+  searchQuery.value = ''
+  moments.searchActive = false
+  moments.searchResults = []
+  await moments.loadFeed()
+}
+
+async function report(moment: Moment) {
+  const reason = window.prompt('举报原因', '')
+  if (!reason || !reason.trim()) return
+  try {
+    await moments.report(moment, reason.trim())
+    window.alert('已提交举报')
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '举报失败')
+  }
+}
+
+onMounted(async () => {
+  await moments.loadFeed()
+  fetchFriends().then((list) => { friends.value = list }).catch(() => null)
+})
 
 async function like(moment: Moment) {
   try {
@@ -124,7 +176,10 @@ onMounted(() => moments.loadFeed())
           <div class="who-sub">好友动态 · Vue 重构版</div>
         </div>
       </div>
-      <div class="chat-actions">
+      <div class="chat-actions moment-search">
+        <input v-model="searchQuery" placeholder="搜索朋友圈" @keyup.enter="search">
+        <button class="btn-soft sm" @click="search">搜索</button>
+        <button v-if="moments.searchActive" class="btn-soft sm" @click="clearSearch">清除</button>
         <button class="icon-btn" title="刷新" @click="moments.loadFeed()"><AppIcon name="compass" /></button>
       </div>
     </header>
@@ -163,9 +218,9 @@ onMounted(() => moments.loadFeed())
 
         <div v-if="moments.loading" class="vue-empty">加载动态…</div>
         <div v-else-if="moments.error" class="vue-empty error">{{ moments.error }}</div>
-        <div v-else-if="!moments.moments.length" class="vue-empty">还没有动态，发布第一条吧</div>
+        <div v-else-if="!visibleList.length" class="vue-empty">{{ moments.searchActive ? '没有找到相关动态' : '还没有动态，发布第一条吧' }}</div>
 
-        <article v-for="moment in moments.moments" :key="moment.id" class="moment-card">
+        <article v-for="moment in visibleList" :key="moment.id" class="moment-card">
           <div class="moment-head">
             <span class="moment-avatar">{{ authorName(moment.author).slice(0, 1) }}</span>
             <div>
@@ -186,6 +241,7 @@ onMounted(() => moments.loadFeed())
             </button>
             <button class="moment-btn" @click="startComment(moment)">💬 评论</button>
             <button v-if="isMine(moment)" class="moment-btn" @click="removeMoment(moment)">删除</button>
+            <button v-else class="moment-btn" @click="report(moment)">举报</button>
           </div>
           <div v-if="moment.likeUserNames.length" class="moment-likes">
             ❤️ {{ moment.likeUserNames.join('、') }}
@@ -243,6 +299,12 @@ onMounted(() => moments.loadFeed())
 .comment-actions button { border: 0; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
 .comment-actions button:hover { color: var(--primary); }
 .load-more { text-align: center; padding: 12px; }
+.moment-search { display: flex; align-items: center; gap: 5px; }
+.moment-search input { width: 150px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font-size: 12px; }
+.moment-audience { max-height: 150px; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; padding: 8px; margin-bottom: 10px; }
+.moment-audience label { display: flex; align-items: center; gap: 7px; padding: 4px; font-size: 12px; }
+.moment-audience input { accent-color: var(--primary); }
+@media (max-width: 900px) { .moment-search input { width: 110px; } }
 .image-preview {
   position: fixed; inset: 0; z-index: 120; background: rgba(8, 12, 20, .82);
   display: grid; place-items: center; padding: 24px;
