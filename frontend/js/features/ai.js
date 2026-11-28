@@ -1172,6 +1172,7 @@ export function createAiFeature(deps) {
     toggleSelectMode,
     selectAllConversations,
     exitSelection,
+    isSelectionMode: () => aiSelectionMode,
     deleteSelectedConversations,
     scopeLabel,
     scopeRowHtml,

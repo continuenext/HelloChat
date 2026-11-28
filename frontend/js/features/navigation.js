@@ -12,7 +12,8 @@ export function createNavigationFeature(deps) {
     restore,
     hasOverlay,
     closeOverlays,
-    confirmExit
+    confirmExit,
+    isTopLevelView
   } = deps;
 
   let active = false;
@@ -78,7 +79,8 @@ export function createNavigationFeature(deps) {
   async function handlePopState(event) {
     if (!active) return;
     if (allowExit) {
-      allowExit = false;
+      // 已确认退出：继续后退，直到离开当前站点/应用
+      window.history.back();
       return;
     }
     if (restoring) return;
@@ -92,9 +94,23 @@ export function createNavigationFeature(deps) {
       return;
     }
 
+    // 消息 / 通讯录 / 朋友圈 / AI 的主界面是应用边界：
+    // 在这些页面返回时提示退出，而不是回到上一个页面。
+    if (isTopLevelView()) {
+      if (!confirmExit()) {
+        const snapshot = capture();
+        const key = snapshotKey(snapshot);
+        window.history.pushState({ hcNav: 'guard', snapshot, key }, '', window.location.href);
+        return;
+      }
+      allowExit = true;
+      window.history.back();
+      return;
+    }
+
     const state = event.state;
     if (!state || state.hcNav === 'base') {
-      if (!confirmExit() ) {
+      if (!confirmExit()) {
         const snapshot = capture();
         const key = snapshotKey(snapshot);
         window.history.pushState({ hcNav: 'guard', snapshot, key }, '', window.location.href);

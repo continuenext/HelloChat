@@ -107,6 +107,7 @@ import {
   let wsStatus = 'offline';
   let wsEverConnected = false;
   const messageSelection = { active: false, chatId: null, keys: new Set() };
+  let forwardingSelected = false;
   let messageLongPressState = null;
   let suppressMessageClickUntil = 0;
 
@@ -1031,6 +1032,7 @@ import {
   }
 
   function render() {
+    if ($('#msgActionPop')) closeMessageActions();
     applyTheme();
     $('#loginScreen').classList.toggle('hidden', state.loggedIn);
     $('#app').classList.toggle('hidden', !state.loggedIn);
@@ -1355,6 +1357,8 @@ import {
         '<span class="msg-select-count" id="msgSelectCount">已选择 ' + selectedCount + ' 条</span>' +
         '<button type="button" class="btn-soft" data-action="select-copy"' +
           (selectedCount ? '' : ' disabled') + '>复制</button>' +
+        '<button type="button" class="btn-soft" data-action="select-forward"' +
+          (selectedCount ? '' : ' disabled') + '>转发</button>' +
         '<button type="button" class="btn-soft danger" data-action="select-delete"' +
           (selectedCount ? '' : ' disabled') + '>删除</button>' +
       '</div>' +
@@ -1491,7 +1495,7 @@ import {
         return '<div class="bubble bare"><div class="img-link" role="button" tabindex="0"' +
           ' data-action="preview-image" data-url="' + esc(message.imageUrl) +
           '" title="查看大图"><div class="img-card">' +
-          '<img src="' + esc(message.imageUrl) + '" alt="' + esc(message.label || '图片') + '">' +
+          '<img src="' + esc(message.imageUrl) + '" alt="' + esc(message.label || '图片') + '" draggable="false">' +
           '<span class="img-label">' + esc(message.label || '图片') + '</span></div></div></div>';
       }
       return '<div class="bubble bare"><div class="img-card" style="background:' + (message.grad || IMG_GRADS[0]) + '">' +
@@ -1674,6 +1678,7 @@ import {
 
   /* ---------------- 消息操作 ---------------- */
   function refreshMessages() {
+    if ($('#msgActionPop')) closeMessageActions();
     const chat = activeChat();
     const box = $('#messages');
     if (!chat || !box) return;
@@ -1682,6 +1687,7 @@ import {
   }
 
   function refreshMessagesPreservePosition() {
+    if ($('#msgActionPop')) closeMessageActions();
     const chat = activeChat();
     const box = $('#messages');
     if (!chat || !box) return;
@@ -1794,7 +1800,7 @@ import {
       '<span class="msg-action-icon">' + icon + '</span><span>' + label + '</span></button>';
   }
 
-  function openMessageActions(chatId, messageId) {
+  function openMessageActions(chatId, messageId, rowElement) {
     const chat = findChatById(chatId);
     const message = chat && findMessageByKey(chat, messageId);
     if (!chat || !message) return;
@@ -1822,14 +1828,74 @@ import {
     }
     actions.push(messageActionButton('delete-message', '🗑️', '删除', chat, key, 'danger'));
     actions.push(messageActionButton('message-multi-select', '☑️', '多选', chat, key));
-    const expiredHint = isRecallExpired(message)
-      ? '<div class="message-action-hint">超过 2 分钟的消息不能撤回</div>' : '';
-    showModal('<h3>消息操作</h3>' +
-      '<div class="message-preview">' +
-        esc(message.recalled ? '消息已撤回' : messagePreviewText(message).slice(0, 120)) +
-      '</div>' + expiredHint +
-      '<div class="msg-action-grid">' + actions.join('') + '</div>' +
-      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button></div>');
+    const row = rowElement || $$('#messages .msg-row[data-msg-key]').find((item) =>
+      item.dataset.chat === chat.id && item.dataset.msgKey === key);
+    closeModal();
+    showMessageActionPopup(row, actions.join(''));
+  }
+
+  function closeMessageActions() {
+    const pop = $('#msgActionPop');
+    if (!pop) return;
+    pop.remove();
+    if (messageLongPressState) {
+      if (messageLongPressState.timer) clearTimeout(messageLongPressState.timer);
+      if (messageLongPressState.guard) clearTimeout(messageLongPressState.guard);
+      messageLongPressState = null;
+    }
+    // 防止关闭浮层后，松手/下一次点击穿透到消息行。
+    suppressMessageClickUntil = Date.now() + 280;
+  }
+
+  function showMessageActionPopup(row, actionsHtml) {
+    closeMessageActions();
+    if (!row || !row.isConnected) return;
+    const pop = document.createElement('div');
+    pop.id = 'msgActionPop';
+    pop.className = 'msg-action-pop';
+    pop.setAttribute('role', 'menu');
+    pop.setAttribute('aria-label', '消息操作');
+    pop.innerHTML = '<div class="msg-action-pop-inner">' + actionsHtml + '</div>';
+    document.body.appendChild(pop);
+
+    const anchor = row.querySelector('.bubble-wrap') || row.querySelector('.bubble') || row;
+    const rect = anchor.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const margin = 10;
+    let left = rect.left + rect.width / 2 - popRect.width / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - popRect.width - margin));
+    let top = rect.top - popRect.height - 12;
+    let below = false;
+    if (top < margin) {
+      top = Math.max(margin, Math.min(
+        rect.bottom + 12,
+        window.innerHeight - popRect.height - margin
+      ));
+      below = true;
+    }
+    const arrowX = Math.max(18, Math.min(
+      rect.left + rect.width / 2 - left,
+      popRect.width - 18
+    ));
+    pop.style.left = Math.round(left) + 'px';
+    pop.style.top = Math.round(top) + 'px';
+    pop.style.setProperty('--arrow-x', Math.round(arrowX) + 'px');
+    pop.classList.toggle('below', below);
+  }
+
+  function handleMessageActionPointerDown(event) {
+    const pop = $('#msgActionPop');
+    if (!pop) return;
+    if (pop.contains(event.target)) return;
+    closeMessageActions();
+  }
+
+  function handleMessageActionViewportChange(event) {
+    const pop = $('#msgActionPop');
+    if (!pop) return;
+    if (event && event.type === 'scroll' && event.target
+        && event.target.nodeType && pop.contains(event.target)) return;
+    closeMessageActions();
   }
 
   function resetMessageSelection() {
@@ -1862,7 +1928,7 @@ import {
     }
     const count = $('#msgSelectCount');
     if (count) count.textContent = '已选择 ' + messageSelection.keys.size + ' 条';
-    $$('.msg-select-bar [data-action="select-copy"], .msg-select-bar [data-action="select-delete"]')
+    $$('.msg-select-bar [data-action="select-copy"], .msg-select-bar [data-action="select-forward"], .msg-select-bar [data-action="select-delete"]')
       .forEach((button) => { button.disabled = messageSelection.keys.size === 0; });
   }
 
@@ -2082,6 +2148,85 @@ import {
     }
   }
 
+  function selectedForwardableMessages() {
+    return selectedMessages()
+      .filter((message) => message.serverMsgId && !message.recalled)
+      .sort((a, b) => {
+        const sa = a.seq == null ? Number.MAX_SAFE_INTEGER : Number(a.seq);
+        const sb = b.seq == null ? Number.MAX_SAFE_INTEGER : Number(b.seq);
+        return sa - sb;
+      });
+  }
+
+  function openForwardSelectedModal() {
+    const chat = messageSelection.active ? findChatById(messageSelection.chatId) : null;
+    const messages = selectedForwardableMessages();
+    if (!chat || !messages.length) {
+      showToast('选中的消息暂不能转发');
+      return;
+    }
+    const targets = state.chats.filter((item) => item.server && item.type !== 'ai');
+    if (!targets.length) {
+      showToast('没有可转发的会话');
+      return;
+    }
+    closeModal();
+    showModal('<h3>转发 ' + messages.length + ' 条消息到</h3>' +
+      '<div class="forward-list">' +
+        targets.map((target) =>
+          '<button class="forward-target" type="button" data-action="forward-selected-to" ' +
+          'data-target-chat="' + target.id + '">' +
+          avatarHtml(target, 'sm') + '<span>' + esc(target.name) + '</span></button>').join('') +
+      '</div>' +
+      '<div class="modal-actions"><button class="btn-soft" data-action="modal-close">取消</button></div>');
+  }
+
+  async function forwardSelectedTo(targetChatId) {
+    if (forwardingSelected) return;
+    const source = messageSelection.active ? findChatById(messageSelection.chatId) : null;
+    const target = findChatById(targetChatId);
+    const messages = selectedForwardableMessages();
+    if (!source || !source.server || !target || !target.server || !messages.length) {
+      showToast('选中的消息暂不能转发');
+      return;
+    }
+    closeModal();
+    forwardingSelected = true;
+    const batch = 'fs_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    let ok = 0;
+    const failed = new Set();
+    for (let i = 0; i < messages.length; i += 1) {
+      const message = messages[i];
+      try {
+        await window.HCApi.request(
+          '/conversations/' + source.serverId + '/messages/' + message.serverMsgId + '/forward',
+          {
+            method: 'POST',
+            body: {
+              requestId: batch + '_' + i,
+              targetConversationIds: [target.serverId]
+            }
+          });
+        ok += 1;
+      } catch (e) {
+        failed.add(messageKey(message));
+      }
+      if (i < messages.length - 1) await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    forwardingSelected = false;
+    if (!failed.size) {
+      resetMessageSelection();
+      showToast('已转发 ' + ok + ' 条消息给 ' + target.name);
+      return;
+    }
+    messageSelection.keys.clear();
+    failed.forEach((key) => messageSelection.keys.add(key));
+    syncMessageSelectionUi();
+    showToast(ok
+      ? '已转发 ' + ok + ' 条，' + failed.size + ' 条失败'
+      : '转发失败，请稍后重试');
+  }
+
   function handleMessagePointerDown(event) {
     if (messageSelection.active) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
@@ -2110,7 +2255,7 @@ import {
         }
       }, 10000);
       if (navigator.vibrate) navigator.vibrate(12);
-      openMessageActions(row.dataset.chat, row.dataset.msgKey);
+      openMessageActions(row.dataset.chat, row.dataset.msgKey, row);
     }, 520);
     messageLongPressState = state;
   }
@@ -2135,12 +2280,28 @@ import {
   }
 
   function handleMessageContextMenu(event) {
-    const row = event.target.closest ? event.target.closest('#messages .msg-row[data-msg-key]') : null;
-    if (!row) return;
+    const inMessages = event.target.closest ? event.target.closest('#messages') : null;
+    if (!inMessages) return;
+    // 消息区域一律使用自定义长按/右键菜单，屏蔽浏览器原生菜单。
     event.preventDefault();
+    const row = event.target.closest('#messages .msg-row[data-msg-key]');
+    if (!row) return;
     clearMessageLongPress();
     if (messageSelection.active) return;
-    openMessageActions(row.dataset.chat, row.dataset.msgKey);
+    openMessageActions(row.dataset.chat, row.dataset.msgKey, row);
+  }
+
+  function handleMessageDragStart(event) {
+    if (event.target.closest && event.target.closest('#messages .msg-row')) {
+      event.preventDefault();
+    }
+  }
+
+  function handleMessageSelectStart(event) {
+    if (!window.matchMedia('(pointer: coarse)').matches) return;
+    if (event.target.closest && event.target.closest('#messages .msg-row')) {
+      event.preventDefault();
+    }
   }
 
   function quoteMessage(chatId, messageId) {
@@ -2832,15 +2993,46 @@ import {
     render();
   }
 
+  function isTopLevelView() {
+    if (view === 'chats') return !mobileContentOpen && !detailOpen;
+    if (view === 'contacts') return !mobileContentOpen;
+    if (view === 'moments') return true;
+    if (view === 'ai') return !mobileContentOpen;
+    return false;
+  }
+
   function hasTransientOverlay() {
     const modal = $('#modalRoot');
-    return Boolean(modal && !modal.classList.contains('hidden')) || callFeature.isOpen();
+    return Boolean($('#msgActionPop'))
+      || Boolean(modal && !modal.classList.contains('hidden'))
+      || callFeature.isOpen()
+      || messageSelection.active
+      || aiFeature.isSelectionMode();
   }
 
   function closeTransientOverlays() {
+    // 每次返回只关闭最上面的一层，避免多选和弹窗同时被清掉。
+    if ($('#msgActionPop')) {
+      closeMessageActions();
+      return;
+    }
     const modal = $('#modalRoot');
-    if (modal && !modal.classList.contains('hidden')) closeModal();
-    if (callFeature.isOpen()) callFeature.close();
+    if (modal && !modal.classList.contains('hidden')) {
+      closeModal();
+      return;
+    }
+    if (callFeature.isOpen()) {
+      callFeature.close();
+      return;
+    }
+    if (messageSelection.active) {
+      resetMessageSelection();
+      return;
+    }
+    if (aiFeature.isSelectionMode()) {
+      aiFeature.exitSelection();
+      aiFeature.renderConversationList();
+    }
   }
 
   function navigateBack() {
@@ -2874,8 +3066,10 @@ import {
 
     const element = target.closest('[data-action]');
     if (!element) return;
+    const action = element.dataset.action;
+    if (target.closest('#msgActionPop')) closeMessageActions();
 
-    switch (element.dataset.action) {
+    switch (action) {
       case 'nav':
         go(element.dataset.view);
         break;
@@ -2914,7 +3108,7 @@ import {
         loadOlderMessages();
         break;
       case 'message-actions':
-        openMessageActions(element.dataset.chat, element.dataset.msg);
+        openMessageActions(element.dataset.chat, element.dataset.msg, element.closest('.msg-row'));
         break;
       case 'quote-message':
         quoteMessage(element.dataset.chat, element.dataset.msg);
@@ -2957,6 +3151,12 @@ import {
         break;
       case 'select-copy':
         copySelectedMessages();
+        break;
+      case 'select-forward':
+        openForwardSelectedModal();
+        break;
+      case 'forward-selected-to':
+        forwardSelectedTo(element.dataset.targetChat);
         break;
       case 'select-delete':
         deleteSelectedMessages();
@@ -3499,8 +3699,13 @@ import {
       }
     }
     if (event.key === 'Escape') {
-      if (!$('#modalRoot').classList.contains('hidden')) closeModal();
-      else if (messageSelection.active) resetMessageSelection();
+      if ($('#msgActionPop')) {
+        closeMessageActions();
+      } else if (!$('#modalRoot').classList.contains('hidden')) {
+        closeModal();
+      } else if (messageSelection.active) {
+        resetMessageSelection();
+      }
       if (callFeature.isOpen()) callFeature.close();
     }
   }
@@ -3607,20 +3812,26 @@ import {
     restore: restoreNavigationSnapshot,
     hasOverlay: hasTransientOverlay,
     closeOverlays: closeTransientOverlays,
-    confirmExit: () => window.confirm('确定退出 HelloChat 吗？')
+    confirmExit: () => window.confirm('确定退出 HelloChat 吗？'),
+    isTopLevelView
   });
 
   /* ---------------- 初始化 ---------------- */
   document.addEventListener('click', handleClick);
+  document.addEventListener('pointerdown', handleMessageActionPointerDown, { passive: true });
   document.addEventListener('pointerdown', handleMessagePointerDown, { passive: true });
   document.addEventListener('pointermove', handleMessagePointerMove, { passive: true });
   document.addEventListener('pointerup', clearMessageLongPress, { passive: true });
   document.addEventListener('pointercancel', clearMessageLongPress, { passive: true });
   document.addEventListener('contextmenu', handleMessageContextMenu);
+  document.addEventListener('dragstart', handleMessageDragStart);
+  document.addEventListener('selectstart', handleMessageSelectStart);
   document.addEventListener('submit', handleSubmit);
   document.addEventListener('input', handleInput);
   document.addEventListener('change', handleChange);
   document.addEventListener('keydown', handleKeydown);
+  window.addEventListener('resize', handleMessageActionViewportChange);
+  window.addEventListener('scroll', handleMessageActionViewportChange, true);
   ['click', 'keydown', 'input', 'touchstart', 'mousemove'].forEach((eventName) => {
     document.addEventListener(eventName, sessionFeature.markActivity, { passive: true });
   });
