@@ -7,7 +7,6 @@ export function createKnowledgeFeature(deps) {
     render,
     renderMain,
     handleLoadError,
-    closeModal,
     isActiveView,
     enterKnowledgeView,
     getMe

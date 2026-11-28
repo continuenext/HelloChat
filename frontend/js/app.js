@@ -4,7 +4,7 @@
    - 实时消息：WebSocket + ACK / DELIVERED / READ + 断线重连
    - AI 助手、朋友圈、红包、通话：本地演示（后续里程碑接入）
    ========================================================= */
-import { $, $$, esc, uid, pick, timeNow, grad } from './core/dom.js';
+import { $, $$, esc, uid, pick, timeNow } from './core/dom.js';
 import { IMG_GRADS, ME_COLOR } from './core/constants.js';
 import {
   firstChar, colorFor, parseServerTime, formatTime, formatListTime, formatBytes
@@ -105,7 +105,6 @@ import {
   let wsClient = null;
   let wsStatus = 'offline';
   let wsEverConnected = false;
-  let pendingInviteCode = '';
   const messageSelection = { active: false, chatId: null, keys: new Set() };
   let messageLongPressState = null;
   let suppressMessageClickUntil = 0;
@@ -3459,7 +3458,6 @@ import {
     render,
     renderMain,
     handleLoadError,
-    closeModal,
     isActiveView: () => view === 'knowledge',
     enterKnowledgeView: () => { view = 'knowledge'; },
     getMe: () => state.me
@@ -3512,7 +3510,6 @@ import {
     render,
     refreshContacts,
     refreshConversations,
-    showModalCompat: showModal,
     closeModal,
     handleLoadError,
     isSettingsView: () => view === 'settings'

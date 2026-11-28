@@ -7,7 +7,7 @@ export function createContactsFeature(deps) {
   const {
     state, getSelectedContactId, setSelectedContactId, presenceLabel,
     openChat, render, refreshContacts, refreshConversations,
-    showModalCompat, closeModal, handleLoadError, isSettingsView
+    closeModal, handleLoadError, isSettingsView
   } = deps;
 
   function contactsViewHtml() {
