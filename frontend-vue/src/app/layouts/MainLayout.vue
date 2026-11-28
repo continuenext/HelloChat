@@ -1,0 +1,80 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import AppIcon from '@/shared/ui/AppIcon.vue'
+import { useAuthStore } from '@/features/auth/stores/auth'
+
+const auth = useAuthStore()
+const router = useRouter()
+const route = useRoute()
+const theme = ref<'light' | 'dark'>('light')
+
+const navItems = [
+  { name: 'chats', label: '消息', icon: 'chat' },
+  { name: 'contacts', label: '通讯录', icon: 'users' },
+  { name: 'moments', label: '朋友圈', icon: 'compass' },
+  { name: 'ai', label: 'AI 助手', icon: 'spark' }
+]
+
+const avatarText = computed(() => (auth.displayName || '我').slice(0, 1))
+
+function isActive(name: string) {
+  return route.name === name || (name === 'chats' && route.name === 'chats')
+}
+
+function go(name: string) {
+  router.push({ name })
+}
+
+function toggleTheme() {
+  theme.value = theme.value === 'dark' ? 'light' : 'dark'
+  document.documentElement.dataset.theme = theme.value
+  try {
+    localStorage.setItem('hellochat_web_theme', theme.value)
+  } catch {
+    // ignore
+  }
+}
+
+onMounted(() => {
+  try {
+    const saved = localStorage.getItem('hellochat_web_theme')
+      || JSON.parse(localStorage.getItem('hellochat_local_v1') || '{}').theme
+    theme.value = saved === 'dark' ? 'dark' : 'light'
+    document.documentElement.dataset.theme = theme.value
+  } catch {
+    theme.value = 'light'
+  }
+  if (!auth.profile) auth.fetchProfile().catch(() => null)
+})
+</script>
+
+<template>
+  <div class="app vue-app">
+    <aside class="rail">
+      <div class="rail-top">
+        <button class="rail-avatar" title="个人资料" aria-label="个人资料" @click="go('settings')">
+          {{ avatarText }}
+        </button>
+        <button class="rail-btn rail-bell" title="通知" aria-label="通知">
+          <AppIcon name="bell" />
+        </button>
+      </div>
+      <nav class="rail-nav">
+        <button v-for="item in navItems" :key="item.name" class="rail-btn"
+                :class="{ active: isActive(item.name) }" :title="item.label"
+                @click="go(item.name)">
+          <AppIcon :name="item.icon" />
+          <span class="rail-tip">{{ item.label }}</span>
+        </button>
+      </nav>
+      <div class="rail-bottom">
+        <button class="rail-btn" :title="theme === 'dark' ? '切换浅色' : '切换深色'" @click="toggleTheme">
+          <AppIcon :name="theme === 'dark' ? 'sun' : 'moon'" />
+        </button>
+      </div>
+    </aside>
+
+    <RouterView />
+  </div>
+</template>

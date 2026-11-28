@@ -18,6 +18,7 @@ backend/data/
 
 # Frontend build output (future)
 frontend/dist/
+frontend-vue/dist/
 node_modules/
 
 # 内部设计文档仅本地保留，不入库
