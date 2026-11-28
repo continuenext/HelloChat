@@ -39,3 +39,20 @@
   .vue-chat { grid-template-columns: 1fr; }
   .vue-chat .list-panel { display: none; }
 }
+
+@media (max-width: 900px) {
+  .vue-page, .vue-chat, .vue-ai, .vue-kb, .moments-view {
+    height: 100% !important;
+    min-height: 0;
+  }
+  .vue-page .page-head,
+  .ai-side-head,
+  .kb-side-head,
+  .list-head {
+    padding-top: calc(58px + env(safe-area-inset-top));
+  }
+  .app:has(.mobile-chat-open) .rail-top,
+  .app:has(.mobile-docs-open) .rail-top {
+    display: none;
+  }
+}

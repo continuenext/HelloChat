@@ -12,6 +12,7 @@ const realtime = useRealtimeStore()
 const search = ref('')
 const draft = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
+const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
   const keyword = search.value.trim().toLowerCase()
@@ -62,6 +63,7 @@ function scrollToBottom() {
 }
 
 function onConversation(item: typeof chat.conversations[number]) {
+  mobileChatOpen.value = true
   if (String(item.conversationId) !== String(chat.activeId)) {
     chat.openConversation(String(item.conversationId)).then(scrollToBottom)
   }
@@ -87,7 +89,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="vue-chat">
+  <section class="vue-chat" :class="{ 'mobile-chat-open': mobileChatOpen }">
     <aside class="list-panel">
       <header class="list-head">
         <div>
@@ -123,6 +125,7 @@ onMounted(async () => {
       <div v-else class="chat-view">
         <header class="chat-head">
           <div class="chat-head-left">
+            <button class="icon-btn mobile-back" aria-label="返回会话列表" @click="mobileChatOpen = false">‹</button>
             <div class="who">
               <div class="who-text">
                 <div class="who-name">{{ chat.activeTitle }}</div>

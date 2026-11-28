@@ -10,6 +10,7 @@ const draft = ref('')
 const search = ref('')
 const messagesBox = ref<HTMLElement | null>(null)
 const scopeOpen = ref(false)
+const mobileChatOpen = ref(false)
 
 const filtered = computed(() => {
   const keyword = search.value.trim().toLowerCase()
@@ -26,12 +27,14 @@ function scrollToBottom() {
 }
 
 async function selectConversation(id: string) {
+  mobileChatOpen.value = true
   await ai.openConversation(id)
   scrollToBottom()
 }
 
 async function newConversation() {
   await ai.createConversation()
+  mobileChatOpen.value = true
   draft.value = ''
 }
 
@@ -83,7 +86,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="vue-ai">
+  <section class="vue-ai" :class="{ 'mobile-chat-open': mobileChatOpen }">
     <aside class="ai-sidebar">
       <header class="ai-side-head">
         <div>
@@ -117,6 +120,7 @@ onMounted(async () => {
 
     <main class="ai-main">
       <header class="ai-main-head">
+        <button class="icon-btn mobile-back" aria-label="返回会话列表" @click="mobileChatOpen = false">‹</button>
         <div class="ai-main-title">
           <h2>{{ ai.activeTitle }}</h2>
           <button class="ai-scope-chip" @click="scopeOpen = !scopeOpen">
@@ -212,12 +216,16 @@ onMounted(async () => {
 .ai-error { align-self: center; color: var(--danger); font-size: 12px; }
 .ai-composer { flex: none; padding: 8px 18px 14px; }
 .ai-composer-hint { margin-top: 5px; text-align: center; color: var(--muted); font-size: 10px; }
-@media (max-width: 760px) {
-  .vue-ai { grid-template-columns: 1fr; }
-  .ai-sidebar { display: none; }
+@media (max-width: 900px) {
+  .vue-ai { display: flex; flex-direction: column; height: 100%; }
+  .ai-sidebar { display: flex; width: 100%; flex: 1; border-right: 0; }
+  .ai-main { display: none; flex: 1; }
+  .vue-ai.mobile-chat-open .ai-sidebar { display: none; }
+  .vue-ai.mobile-chat-open .ai-main { display: flex; }
   .ai-main-head { padding: 12px 14px; }
   .ai-messages { padding: 14px 12px 8px; }
   .ai-composer { padding: 6px 8px 10px; }
   .ai-scope-chip { max-width: 42vw; }
+  .ai-main-head .mobile-back { display: grid; place-items: center; flex: none; }
 }
 </style>
