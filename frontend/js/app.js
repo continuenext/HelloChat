@@ -2741,6 +2741,7 @@ import {
   /* ---------------- 找好友 / 跳转 ---------------- */
   function go(nextView) {
     resetMessageSelection();
+    if (nextView !== 'ai') aiFeature.exitSelection();
     view = nextView;
     // 手机端点击底部导航时回到列表页；聊天/联系人详情由 openChat/selectContact 打开
     if (nextView === 'chats' || nextView === 'contacts' || nextView === 'ai') {
@@ -3163,10 +3164,23 @@ import {
         aiFeature.openSettings();
         break;
       case 'open-ai-conversation':
-        aiFeature.openConversation(element.dataset.conv).catch((e) => handleLoadError(e));
+        aiFeature.activateConversation(element.dataset.conv).catch((e) => handleLoadError(e));
         break;
       case 'new-ai-conversation':
         aiFeature.newConversation();
+        break;
+      case 'ai-select-mode':
+        aiFeature.toggleSelectMode();
+        break;
+      case 'ai-select-all':
+        aiFeature.selectAllConversations();
+        break;
+      case 'ai-select-cancel':
+        aiFeature.exitSelection();
+        aiFeature.renderConversationList();
+        break;
+      case 'ai-delete-selected':
+        aiFeature.deleteSelectedConversations();
         break;
       case 'ai-conv-menu':
         aiFeature.openConversationMenu(element.dataset.conv);

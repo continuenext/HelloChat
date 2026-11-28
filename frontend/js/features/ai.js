@@ -29,6 +29,8 @@ export function createAiFeature(deps) {
   let aiStreamController = null;
   let aiHasEarlier = false;
   let aiLoadingEarlier = false;
+  let aiSelectionMode = false;
+  let aiSelectedIds = new Set();
 
   function reset() {
     aiScope = null;
@@ -46,6 +48,8 @@ export function createAiFeature(deps) {
     }
     aiHasEarlier = false;
     aiLoadingEarlier = false;
+    aiSelectionMode = false;
+    aiSelectedIds = new Set();
   }
 
   function renderListPanel() {
@@ -59,6 +63,36 @@ export function createAiFeature(deps) {
     renderConversationList();
   }
 
+  function filteredConversations() {
+    const query = getListQuery().toLowerCase();
+    return aiConversations.filter((item) =>
+      !query || String(item.title || '').toLowerCase().includes(query)
+        || String(item.preview || '').toLowerCase().includes(query));
+  }
+
+  function selectionToolbarHtml(total) {
+    const selectedCount = aiSelectedIds.size;
+    const visible = filteredConversations();
+    const allSelected = visible.length > 0
+      && visible.every((item) => aiSelectedIds.has(String(item.id)));
+    const actions = aiSelectionMode
+      ? '<button type="button" class="ai-conv-tool" data-action="ai-select-all">' +
+          (allSelected ? '取消全选' : '全选') + '</button>' +
+        '<button type="button" class="ai-conv-tool" data-action="ai-select-cancel">取消</button>' +
+        '<button type="button" class="ai-conv-tool danger" data-action="ai-delete-selected"' +
+          (selectedCount ? '' : ' disabled') + '>删除' +
+          (selectedCount ? ' (' + selectedCount + ')' : '') + '</button>'
+      : (total
+          ? '<button type="button" class="ai-conv-tool" data-action="ai-select-mode">多选</button>'
+          : '');
+    return '<div class="ai-conv-toolbar' + (aiSelectionMode ? ' selecting' : '') + '">' +
+      '<span class="ai-conv-toolbar-label">' +
+        (aiSelectionMode ? '已选 ' + selectedCount + ' 个' : '全部对话 · ' + total) +
+      '</span>' +
+      '<div class="ai-conv-toolbar-actions">' + actions + '</div>' +
+    '</div>';
+  }
+
   function renderConversationList() {
     const box = $('#listContent');
     if (!box) return;
@@ -67,36 +101,126 @@ export function createAiFeature(deps) {
       return;
     }
     const query = getListQuery().toLowerCase();
-    const conversations = aiConversations.filter((item) =>
-      !query || String(item.title || '').toLowerCase().includes(query)
-        || String(item.preview || '').toLowerCase().includes(query));
+    const conversations = filteredConversations();
+    if (aiSelectionMode && !aiConversations.length) {
+      aiSelectionMode = false;
+      aiSelectedIds.clear();
+    }
+    let html = selectionToolbarHtml(aiConversations.length);
     if (!conversations.length) {
-      box.innerHTML = '<div class="empty" style="padding:24px 14px">' +
+      html += '<div class="empty" style="padding:24px 14px">' +
         '<div class="empty-icon">✨</div>' +
         (query ? '没有匹配的对话' : '还没有 AI 对话') +
         (query ? '' : '<div style="margin-top:12px">' +
           '<button class="btn-soft" data-action="new-ai-conversation">开始新对话</button></div>') +
         '</div>';
+      box.innerHTML = html;
       return;
     }
-    box.innerHTML = conversations.map((item) => {
-      const active = String(item.id) === String(aiConversationId);
-      return '<div class="chat-item ai-conv-item' + (active ? ' active' : '') + '" ' +
-          'data-action="open-ai-conversation" data-conv="' + esc(item.id) + '">' +
-          '<div class="ai-conv-icon">✦</div>' +
+    html += conversations.map((item) => {
+      const id = String(item.id);
+      const active = id === String(aiConversationId);
+      const selected = aiSelectedIds.has(id);
+      const leading = aiSelectionMode
+        ? '<span class="ai-conv-check" aria-hidden="true">' + (selected ? '✓' : '') + '</span>'
+        : '<div class="ai-conv-icon">✦</div>';
+      const more = aiSelectionMode ? '' :
+        '<button class="ai-conv-more" type="button" data-action="ai-conv-menu" ' +
+          'data-conv="' + esc(id) + '" title="会话操作">⋯</button>';
+      return '<div class="chat-item ai-conv-item' +
+          (active ? ' active' : '') + (aiSelectionMode ? ' selecting' : '') +
+          (selected ? ' selected' : '') + '" ' +
+          'data-action="open-ai-conversation" data-conv="' + esc(id) + '">' +
+          leading +
           '<div class="chat-main">' +
             '<div class="chat-row"><span class="chat-name">' + esc(item.title || '新对话') + '</span>' +
               '<span class="chat-time">' +
                 esc(formatListTime(item.lastMessageAt || item.createdAt)) + '</span></div>' +
             '<div class="chat-row"><span class="chat-preview">' +
               esc(item.preview || '开始新的对话') + '</span></div>' +
-          '</div>' +
-          '<button class="ai-conv-more" type="button" data-action="ai-conv-menu" ' +
-            'data-conv="' + esc(item.id) + '" title="会话操作">⋯</button>' +
+          '</div>' + more +
         '</div>';
     }).join('');
+    box.innerHTML = html;
   }
 
+  function exitSelection() {
+    aiSelectionMode = false;
+    aiSelectedIds.clear();
+  }
+
+  function toggleSelectMode() {
+    if (aiSelectionMode) {
+      exitSelection();
+    } else {
+      aiSelectionMode = true;
+      aiSelectedIds.clear();
+    }
+    renderConversationList();
+  }
+
+  function selectAllConversations() {
+    const visible = filteredConversations();
+    const allSelected = visible.length > 0
+      && visible.every((item) => aiSelectedIds.has(String(item.id)));
+    if (allSelected) {
+      visible.forEach((item) => aiSelectedIds.delete(String(item.id)));
+    } else {
+      visible.forEach((item) => aiSelectedIds.add(String(item.id)));
+    }
+    renderConversationList();
+  }
+
+  function toggleConversationSelection(id) {
+    const key = String(id);
+    if (aiSelectedIds.has(key)) aiSelectedIds.delete(key);
+    else aiSelectedIds.add(key);
+    renderConversationList();
+  }
+
+  async function deleteSelectedConversations() {
+    if (!aiSelectedIds.size) return;
+    if (aiSending || aiRegenerating) {
+      showToast('请先停止生成，再删除对话');
+      return;
+    }
+    const ids = Array.from(aiSelectedIds);
+    if (!confirm('确定删除选中的 ' + ids.length + ' 个 AI 对话及其全部历史消息吗？')) return;
+    const results = await Promise.all(ids.map(async (id) => {
+      try {
+        await window.HCApi.request('/ai/conversations/' + encodeURIComponent(id), {
+          method: 'DELETE'
+        });
+        return { id, ok: true };
+      } catch (e) {
+        return { id, ok: false, error: e };
+      }
+    }));
+    const deleted = new Set(results.filter((item) => item.ok).map((item) => item.id));
+    const failed = results.filter((item) => !item.ok);
+    if (deleted.size) {
+      aiConversations = aiConversations.filter((item) => !deleted.has(String(item.id)));
+      if (aiConversationId && deleted.has(String(aiConversationId))) {
+        aiConversationId = null;
+        aiMessages = [];
+        aiScope = null;
+        aiHasEarlier = false;
+        aiLoadingEarlier = false;
+      }
+    }
+    exitSelection();
+    if (aiConversations.length && !aiConversationId) {
+      await openAiConversation(aiConversations[0].id);
+    } else {
+      renderListContent();
+      if (isActiveView()) render();
+    }
+    if (failed.length) {
+      showToast('已删除 ' + deleted.size + ' 个，' + failed.length + ' 个删除失败');
+    } else {
+      showToast('已删除 ' + deleted.size + ' 个对话');
+    }
+  }
 
   function scopeLabel() {
     if (!aiConversationId) return '知识库：未选择';
@@ -578,6 +702,7 @@ export function createAiFeature(deps) {
   }
 
   function newAiConversation() {
+    exitSelection();
     enterNewConversationView();
     aiConversationId = null;
     aiMessages = [];
@@ -610,6 +735,11 @@ export function createAiFeature(deps) {
     try {
       const list = await window.HCApi.request('/ai/conversations?limit=50') || [];
       aiConversations = list;
+      const known = new Set(aiConversations.map((item) => String(item.id)));
+      Array.from(aiSelectedIds).forEach((id) => {
+        if (!known.has(id)) aiSelectedIds.delete(id);
+      });
+      if (!aiConversations.length) exitSelection();
       if (aiConversationId && !aiConversationById(aiConversationId)) {
         aiConversationId = null;
       }
@@ -986,6 +1116,17 @@ export function createAiFeature(deps) {
   return {
     renderListPanel,
     renderConversationList,
+    activateConversation: async (id) => {
+      if (aiSelectionMode) {
+        toggleConversationSelection(id);
+        return;
+      }
+      await openAiConversation(id);
+    },
+    toggleSelectMode,
+    selectAllConversations,
+    exitSelection,
+    deleteSelectedConversations,
     scopeLabel,
     scopeRowHtml,
     viewHtml: aiViewHtml,
