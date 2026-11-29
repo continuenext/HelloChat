@@ -50,6 +50,14 @@ body {
   color: var(--text);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+input, textarea, [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 button { font-family: inherit; touch-action: manipulation; }
 input, textarea, select { font-family: inherit; }
@@ -340,7 +348,7 @@ html[data-theme="dark"] .login-card {
   position: relative; min-width: 0; overflow: hidden;
   display: flex; flex-direction: column; background: var(--bg);
 }
-.chat-view { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.chat-view { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .chat-head {
   height: 68px; flex: none; z-index: 3;
   display: flex; align-items: center; justify-content: space-between;
@@ -360,6 +368,8 @@ html[data-theme="dark"] .login-card {
   padding: 24px 26px 14px;
   display: flex; flex-direction: column; gap: 14px;
   position: relative;
+  /* 进入多选时列表会重排，滚动位置由脚本精确保持，关闭浏览器自动锚定。 */
+  overflow-anchor: none;
   background:
     radial-gradient(900px 420px at 100% 0, rgba(79, 124, 255, .05), transparent 60%),
     radial-gradient(700px 420px at 0 100%, rgba(139, 92, 246, .045), transparent 60%),
@@ -369,7 +379,7 @@ html[data-theme="dark"] .login-card {
   display: flex; justify-content: center; padding: 2px 0 6px; flex: none;
 }
 .load-older-messages .btn-soft { font-size: 11px; padding: 6px 14px; border-radius: 9px; }
-.msg-row { display: flex; align-items: flex-end; gap: 10px; max-width: 100%; }
+.msg-row { display: flex; align-items: flex-end; gap: 10px; max-width: 100%; touch-action: manipulation; }
 .msg-row.self { flex-direction: row-reverse; }
 .msg-row > .avatar { width: 36px; height: 36px; border-radius: 12px; font-size: 17px; margin-bottom: 1px; }
 .msg-avatar-wrap {
@@ -509,14 +519,12 @@ html[data-theme="dark"] .login-card {
   border-left: 1px solid var(--line); border-top: 1px solid var(--line);
 }
 .msg-action-pop-inner {
-  display: flex; align-items: stretch; gap: 1px;
-  overflow-x: auto; overscroll-behavior-x: contain;
-  scrollbar-width: none;
+  display: flex; flex-wrap: wrap; justify-content: center;
+  align-items: stretch; gap: 2px;
 }
-.msg-action-pop-inner::-webkit-scrollbar { display: none; }
 .msg-action-pop .msg-action-item {
-  flex: 0 0 auto; width: 52px; min-height: 0;
-  padding: 7px 3px 6px; gap: 4px;
+  flex: 0 0 auto; width: 46px; min-height: 0;
+  padding: 7px 2px 6px; gap: 4px;
   border: 0; border-radius: 10px; background: transparent;
   font-size: 10px; white-space: nowrap;
 }
@@ -532,7 +540,7 @@ html[data-theme="dark"] .login-card {
 }
 .msg-action-pop .msg-action-icon { font-size: 19px; }
 @keyframes msgActionIn {
-  from { opacity: 0; transform: translateY(4px) scale(.97); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
 .msg-action-icon { font-size: 21px; line-height: 1; }
@@ -540,8 +548,13 @@ html[data-theme="dark"] .login-card {
   display: none; align-items: center; gap: 8px;
   padding: 9px 12px; border-top: 1px solid var(--line); background: var(--panel);
 }
-.chat-view.selecting .msg-select-bar { display: flex; }
-.chat-view.selecting .composer { display: none; }
+/* 多选栏覆盖在仍占位的输入区上，保证消息列表高度不变，消息不会因布局重排跳位。 */
+.chat-view.selecting .msg-select-bar {
+  display: flex;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 4;
+  height: var(--msg-select-bar-height, auto);
+}
+.chat-view.selecting .composer { visibility: hidden; }
 .msg-select-count { flex: 1; text-align: center; font-size: 12px; color: var(--muted); }
 .msg-select-bar .btn-soft { padding: 7px 11px; font-size: 12px; }
 .msg-select-bar button:disabled { opacity: .45; cursor: not-allowed; }
@@ -562,19 +575,23 @@ html[data-theme="dark"] .login-card {
   content: '✓'; background: var(--primary); border-color: var(--primary);
 }
 .messages.selecting .msg-more { display: none; }
+.messages,
 .messages .msg-row,
 .messages .msg-row * {
-  -webkit-touch-callout: none;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-tap-highlight-color: transparent;
 }
 .messages .msg-row img { -webkit-user-drag: none; }
-@media (hover: none), (pointer: coarse) {
-  .messages .msg-row,
-  .messages .msg-row * {
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-  }
-}
+/* 文本气泡不接收指针，避免长按触发浏览器文字选择；交互元素单独恢复。 */
+.messages .msg-row .bubble { pointer-events: none; }
+.messages .msg-row .bubble a,
+.messages .msg-row .bubble button,
+.messages .msg-row .bubble [data-action] { pointer-events: auto; }
+.messages .msg-row .bubble img { pointer-events: none; }
 .forward-list, .mention-list {
   display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto;
 }
