@@ -37,12 +37,14 @@ public class RerankService {
     private final String model;
     private final Duration timeout;
     private final double minRelevanceScore;
+    private final double minTopScore;
     private final ObjectMapper objectMapper;
     private final AiUsageService usageService;
     private final MeterRegistry meterRegistry;
     private final Counter successCounter;
     private final Counter failureCounter;
     private final Counter filteredCounter;
+    private final Counter topRescueCounter;
     private final Timer timer;
     private HttpClient httpClient;
 
@@ -52,6 +54,7 @@ public class RerankService {
                          @Value("${app.ai.rerank.model:gte-rerank-v2}") String model,
                          @Value("${app.ai.rerank.timeout-seconds:8}") int timeoutSeconds,
                          @Value("${app.ai.rerank.min-relevance-score:0.2}") double minRelevanceScore,
+                         @Value("${app.ai.rerank.min-top-score:0.15}") double minTopScore,
                          ObjectMapper objectMapper,
                          AiUsageService usageService,
                          MeterRegistry meterRegistry) {
@@ -61,6 +64,7 @@ public class RerankService {
         this.model = model;
         this.timeout = Duration.ofSeconds(Math.max(1, timeoutSeconds));
         this.minRelevanceScore = Math.max(0, minRelevanceScore);
+        this.minTopScore = Math.max(0, minTopScore);
         this.objectMapper = objectMapper;
         this.usageService = usageService;
         this.meterRegistry = meterRegistry;
@@ -69,6 +73,8 @@ public class RerankService {
         this.failureCounter = Counter.builder("hellochat.ai.rerank.requests")
                 .tag("outcome", "fallback").register(meterRegistry);
         this.filteredCounter = Counter.builder("hellochat.ai.rerank.filtered")
+                .register(meterRegistry);
+        this.topRescueCounter = Counter.builder("hellochat.ai.rerank.top_rescue")
                 .register(meterRegistry);
         this.timer = Timer.builder("hellochat.ai.rerank").register(meterRegistry);
     }
@@ -143,6 +149,15 @@ public class RerankService {
                     continue;
                 }
                 relevant.add(item);
+            }
+            if (relevant.isEmpty() && !ranked.isEmpty()
+                    && ranked.get(0).score() >= minTopScore) {
+                // 查询与切片措辞差异较大时，最高分可能略低于通用阈值；
+                // 只保留 1 条“最高分候选”，避免整个召回为空，也不会引入多条噪音。
+                relevant.add(ranked.get(0));
+                topRescueCounter.increment();
+                log.debug("AI rerank rescued top candidate: top={}, threshold={}",
+                        ranked.get(0).score(), minRelevanceScore);
             }
             if (filtered > 0) {
                 filteredCounter.increment(filtered);

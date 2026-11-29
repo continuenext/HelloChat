@@ -150,6 +150,8 @@ app:
       timeout-seconds: ${AI_RERANK_TIMEOUT_SECONDS:8}
       # 低于该分数的召回结果会被丢弃，避免给模型塞无关上下文；按所用重排模型校准
       min-relevance-score: ${AI_RERANK_MIN_SCORE:0.2}
+      # 全部低于阈值时，允许保留唯一最高分候选（防止措辞差异导致完全召回失败）
+      min-top-score: ${AI_RERANK_MIN_TOP_SCORE:0.15}
     ocr:
       # 扫描版 PDF 使用 qwen-vl-ocr；默认复用 Embedding Key
       enabled: ${AI_OCR_ENABLED:true}
